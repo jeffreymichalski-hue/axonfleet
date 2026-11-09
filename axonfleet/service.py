@@ -92,12 +92,17 @@ class Fleet:
         if self.has_users():
             raise Conflict("the first administrator already exists")
         self._name(username, "a user name")
-        bad = auth.check_password_rules(password)
+        bad = auth.check_password_rules(password, username)
         if bad:
             raise FleetError(bad)
         salt, h = auth.hash_password(password)
         self._emit("system", "user.created", {"username": username, "salt": salt, "pw_hash": h, "role": "admin"})
         return User(username, "admin")
+
+    def default_login_in_use(self):
+        """True while the first administrator still signs in as admin / admin."""
+        u = self.store.one("SELECT * FROM users WHERE username=? AND active=1", (auth.FIRST_LOGIN[0],))
+        return bool(u and auth.verify_password(auth.FIRST_LOGIN[1], u["salt"], u["pw_hash"]))
 
     def login(self, username, password) -> User:
         fails, until = self._fails.get(username, (0, 0))
@@ -121,6 +126,9 @@ class Fleet:
     def users(self, actor):
         self._need(actor, "users.manage")
         return self.store.q("SELECT username, role, active, created FROM users ORDER BY username")
+
+    def warnings_for_admin(self):
+        return ["the administrator still signs in as admin / admin: change it on the Users page"] if self.default_login_in_use() else []
 
     def create_user(self, actor, username, password, role):
         self._need(actor, "users.manage")
@@ -525,6 +533,84 @@ class Fleet:
             return None
         a["payload"] = json.loads(a["payload"]); a["label"] = "%s v%d" % (a["config"], a["number"])
         return a
+
+    def robot_log(self, robot_id, key, session, lines):
+        self._robot_auth(robot_id, key)
+        lines = [str(x)[:400] for x in (lines or [])][:500]
+        if lines:
+            self.store.append("robot:" + robot_id, "robot.log", {"robot": robot_id, "session": session or "", "lines": lines})
+        return len(lines)
+
+    def robot_test_result(self, robot_id, key, session, report, monitor=None, report_file="", analysis=None, files=None):
+        self._robot_auth(robot_id, key)
+        if not isinstance(report, dict) or not report.get("test_id"):
+            raise FleetError("a test result needs a report with a test_id")
+        mon = {str(k)[:40]: str(v)[:2_000_000] for k, v in (monitor or {}).items()}
+        rid = short_id("t")
+        self.store.append("robot:" + robot_id, "robot.test_result", {"id": rid, "robot": robot_id, "session": session or "", "report": report, "monitor": mon,
+                                                                       "report_file": report_file, "analysis": analysis if isinstance(analysis, dict) else {},
+                                                                       "files": files if isinstance(files, dict) else {}})
+        return {"ok": True, "id": rid}
+
+    # ------------------------------------------------------------------ the robot's files (same machine, same root: ~/repos/axondrive beside ~/repos/axonfleet)
+    def robot_file(self, actor, rid, which, motor=None):
+        """A test result's file from AxonDrive's own folder when it is on this machine: report_csv | report_json | report_txt | analysis | monitor (with motor).
+        Returns (path, text) or raises NotFound. Only files under the robot's recorded root and only the recorded names are served."""
+        self._need(actor, "deployments.view")
+        r = self.store.one("SELECT files FROM test_results WHERE id=?", (rid,))
+        if r is None:
+            raise NotFound("no test result %s" % rid)
+        files = json.loads(r["files"] or "{}")
+        root = files.get("root") or ""
+        rel = files.get("monitor", {}).get(motor) if which == "monitor" else files.get(which)
+        if not root or not rel:
+            raise NotFound("no such file for this result")
+        import os
+        path = os.path.realpath(os.path.join(root, rel))
+        if not path.startswith(os.path.realpath(root) + os.sep) or not os.path.exists(path):
+            raise NotFound("the file is not on this machine (%s)" % rel)
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return path, fh.read()
+
+    def tests(self, actor, robot=None, limit=200):
+        """Test results, newest first: the index of the fleet's test report repository."""
+        self._need(actor, "deployments.view")
+        q = "SELECT id, robot, session, test_id, name, outcome, started, duration_s, dut, serial, report_file, ts FROM test_results"
+        rows = self.store.q(q + (" WHERE robot=?" if robot else "") + " ORDER BY ts DESC LIMIT ?", ((robot,) if robot else ()) + (int(limit),))
+        return rows
+
+    def test_result(self, actor, rid):
+        self._need(actor, "deployments.view")
+        r = self.store.one("SELECT * FROM test_results WHERE id=?", (rid,))
+        if r is None:
+            raise NotFound("no test result %s" % rid)
+        r["report"] = json.loads(r["report"]); mon = json.loads(r["monitor"] or "{}"); r["monitor"] = mon
+        r["analysis"] = json.loads(r["analysis"] or "{}"); r["files"] = json.loads(r["files"] or "{}")
+        import os
+        root = r["files"].get("root") or ""
+        r["files_local"] = {k: bool(v) and os.path.exists(os.path.join(root, v)) for k, v in r["files"].items() if isinstance(v, str) and k != "root"}
+        r["files_local"]["monitor"] = {k: os.path.exists(os.path.join(root, v)) for k, v in r["files"].get("monitor", {}).items()}
+        return r
+
+    def logs(self, actor, robot=None, text="", session=None, limit=300, before=None):
+        """Status log lines of the robots' AxonDrive sessions, newest first; text: every word must appear in the line."""
+        self._need(actor, "audit.view")
+        q, args = "SELECT n, robot, session, ts, line FROM logs WHERE 1=1", []
+        if robot:
+            q += " AND robot=?"; args.append(robot)
+        if session:
+            q += " AND session=?"; args.append(session)
+        for w in (text or "").split():
+            q += " AND line LIKE ?"; args.append("%" + w + "%")
+        if before:
+            q += " AND n<?"; args.append(int(before))
+        q += " ORDER BY n DESC LIMIT ?"; args.append(min(int(limit), 2000))
+        return self.store.q(q, args)
+
+    def sessions(self, actor, robot=None):
+        self._need(actor, "audit.view")
+        return self.store.q("SELECT robot, session, MIN(ts) AS first, MAX(ts) AS last, COUNT(*) AS lines FROM logs" + (" WHERE robot=?" if robot else "") +
+                            " GROUP BY robot, session ORDER BY last DESC LIMIT 200", (robot,) if robot else ())
 
     def robot_report(self, robot_id, key, version, hash_, drift=(), status="ok", activity=None):
         """The robot says which version it runs, the hash of its configuration, the paths that differ locally from that version, and what it

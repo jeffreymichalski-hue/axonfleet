@@ -20,3 +20,6 @@ form.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}pre
 #toast{position:fixed;bottom:18px;right:18px;background:var(--panel);border:1px solid var(--edge);padding:10px 14px;border-radius:8px;display:none;max-width:520px}
 .login{max-width:380px;margin:60px auto;background:var(--field);padding:24px;border:1px solid var(--edge);border-radius:10px}.login input{width:100%;margin:4px 0 10px}
 .banner{background:#fde9c9;color:#432;padding:6px 12px;border-radius:6px;margin-bottom:12px}a{color:var(--accent)}
+
+table.cfg{width:auto;min-width:320px;margin:4px 0 10px}table.cfg td:nth-child(2){text-align:right}.cfgcols{display:flex;flex-wrap:wrap;gap:16px}.cfgcols h4{margin:8px 0 2px}
+h3{font-size:16px;margin:16px 0 4px}h4{font-size:14px;margin:10px 0 2px;color:var(--muted)}details.raw summary{cursor:pointer;color:var(--muted)}

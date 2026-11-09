@@ -8,6 +8,7 @@ Standard library only. The robots keep their keys and assigned configurations in
 """
 import argparse
 import json
+import math
 import os
 import random
 import socket
@@ -32,6 +33,12 @@ class SimRobot:
         self.fleet = json.load(open(os.path.join(self.dir, "fleet.json"))) if os.path.exists(os.path.join(self.dir, "fleet.json")) else {}
         self.cycles, self.enabled, self.estop, self.link_lost, self.last_test, self.last_result, self.test_running = random.randint(1000, 90000), 0, False, False, "", "", False
         self.local_edit = False
+        self.session = time.strftime("%Y%m%d_%H%M%S") + "_" + rid
+        self.pending_log = ["%s  AxonDrive demo session started" % time.strftime("%H:%M:%S")]
+        self.pending_test = None
+
+    def log(self, msg):
+        self.pending_log.append("%s  %s" % (time.strftime("%H:%M:%S"), msg))
 
     def system(self):
         return json.load(open(self.cfg_path))
@@ -56,12 +63,27 @@ class SimRobot:
             ev = random.choice(["estop", "link", "test_fail", "test_pass", "drift", "clear", "clear"])
             if ev == "estop": self.estop = True
             elif ev == "link": self.link_lost = True
-            elif ev == "test_fail": self.last_test, self.last_result = "t_R001", "FAIL"
-            elif ev == "test_pass": self.last_test, self.last_result = "t_R001", "PASS"
+            elif ev in ("test_fail", "test_pass"): self.run_test("FAIL" if ev == "test_fail" else "PASS")
             elif ev == "drift":
                 d = self.system(); d["motors"][0]["limits"]["max_kp"] = 12345.0; json.dump(d, open(self.cfg_path, "w"), indent=2); self.local_edit = True
             else: self.estop = self.link_lost = False
         self.enabled = 0 if (self.estop or self.link_lost) else random.choice([0, 3, 3, 3])
+
+    def run_test(self, outcome):
+        """A simulated test run: a report with steps and a 50 Hz recording with a sine, sent to the fleet like AxonDrive does."""
+        self.last_test, self.last_result = "t_R001", outcome
+        self.log("test t_R001 started"); self.log("test t_R001 %s, report written" % outcome)
+        steps = [("system (arm_rcm.json)", "pass", "3 motors running"), ("enable (node 1)", "pass", "enabled, holding"), ("find_center (node 1)", "pass", "stops -34.5 / +34.5 mm"),
+                 ("coupled move mL_R002", "pass" if outcome == "PASS" else "fail", "sine ran 30 s, worst tracking error %.2f mm" % (2.9 if outcome == "PASS" else 7.4) + ("" if outcome == "PASS" else " > 5.0 mm allowed")),
+                 ("hold (node 1)", "pass", "holding at -27.5 mm")]
+        rep = {"test_id": "t_R001", "name": "RCM fixture: three sines together, 30 s", "type": "parallel", "outcome": outcome, "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+               "duration_s": 48.2, "dut": {"name": "RCM 001", "part_number": "RCM-001", "serial": "S/N %s" % self.id},
+               "steps": [{"index": i, "label": l, "status": st, "detail": d, "t_start_s": i * 9.0, "t_end_s": i * 9.0 + 8.5} for i, (l, st, d) in enumerate(steps)]}
+        rows = ["t_s,motor__position__m,motor__velocity__mps,motor__effort__a__fxp"]
+        for i in range(0, 2400):
+            t = i / 50.0; amp = 0.0275 if outcome == "PASS" else 0.0275 * (1 + 0.1 * math.sin(t * 7))
+            rows.append("%.4f,%.6g,%.6g,%.6g" % (t, amp * math.sin(2 * math.pi * t / 4), amp * 2 * math.pi / 4 * math.cos(2 * math.pi * t / 4), 2.0 + 1.5 * abs(math.sin(2 * math.pi * t / 4))))
+        self.pending_test = {"report": rep, "monitor": {"ML_001": "\n".join(rows)}}
 
     def report(self):
         if not self.fleet.get("key"):
@@ -71,9 +93,15 @@ class SimRobot:
             drift = ["system.motors.ML_001.limits.max_kp"]
         body = {"robot": self.id, "key": self.fleet["key"], "version": self.fleet.get("assigned_version"), "hash": self.hash(), "drift": drift, "status": "ok",
                 "activity": {"connected": True, "motors": 3, "cycles": self.cycles, "wkc_miss": 0, "enabled": self.enabled, "estop": self.estop, "link_lost": self.link_lost, "faults": "",
-                             "config": "arm_rcm.json", "simulator": True, "test_running": self.test_running, "last_test": self.last_test, "last_result": self.last_result}}
+                             "config": "arm_rcm.json", "simulator": True, "test_running": self.test_running, "last_test": self.last_test, "last_result": self.last_result},
+                "session": self.session, "log": self.pending_log}
+        self.pending_log = []
         req = urllib.request.Request(self.fleet["fleet_url"].rstrip("/") + "/api/robot/report", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
         urllib.request.urlopen(req, timeout=5).read()
+        if self.pending_test:
+            tb = dict(self.pending_test, robot=self.id, key=self.fleet["key"], session=self.session, report_file="t_R001_%s.csv" % time.strftime("%Y%m%d_%H%M%S")); self.pending_test = None
+            req = urllib.request.Request(self.fleet["fleet_url"].rstrip("/") + "/api/robot/test_result", data=json.dumps(tb).encode(), headers={"Content-Type": "application/json"}, method="POST")
+            urllib.request.urlopen(req, timeout=20).read()
 
     def accept_key(self, key, url, rid):
         if self.fleet.get("key") and self.fleet["key"] != key:

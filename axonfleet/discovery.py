@@ -65,8 +65,23 @@ def import_robots(fleet, actor, found, fleet_url, group="lab", ids=None):
     for rid, b in sorted(found.items()):
         if ids is not None and rid not in ids:
             continue
-        if fleet.store.one("SELECT 1 FROM robots WHERE id=?", (rid,)):
-            report.append({"id": rid, "result": "already in the fleet"}); continue
+        known = fleet.store.one("SELECT endpoint FROM robots WHERE id=?", (rid,))
+        if known:
+            kp = fleet.store.one("SELECT key_plain FROM robot_keys WHERE robot=?", (rid,))
+            if kp is None:
+                report.append({"id": rid, "result": "already in the fleet (registered by hand: it keeps its agent key)"}); continue
+            try:                                                  # already imported: hand the key over again (fleet.json was deleted) and refresh the address
+                if known["endpoint"] != b["endpoint"]:
+                    fleet.update_robot(actor, rid, endpoint=b["endpoint"])
+                r = _call(b["endpoint"], "/axondrive/key", {"key": kp["key_plain"], "fleet_url": fleet_url, "robot": rid})
+                if "type" in b and b["type"] not in ("", "unknown"):
+                    cur = fleet.store.one("SELECT type FROM robots WHERE id=?", (rid,))
+                    if cur and cur["type"] == "unknown":
+                        fleet.store.append(actor.username, "robot.updated", {"id": rid, "type": b["type"]})
+                report.append({"id": rid, "result": "already in the fleet: key delivered again" if r.get("ok") else "already in the fleet; the robot refused the key (it holds another: delete its fleet.json)"})
+            except Exception as e:
+                report.append({"id": rid, "result": "already in the fleet; could not reach it: %s" % e})
+            continue
         try:
             key = fleet.register_robot(actor, rid, b.get("type") or "unknown", notes="found by scan at %s" % b.get("addr", "?"), endpoint=b["endpoint"],
                                        simulator=bool(b.get("simulator")))

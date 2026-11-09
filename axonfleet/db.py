@@ -31,9 +31,13 @@ CREATE TABLE deployments(n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, ve
 CREATE TABLE deployment_robots(deployment TEXT, robot TEXT, status TEXT, hash TEXT, updated TEXT, PRIMARY KEY(deployment, robot));
 CREATE TABLE reports(robot TEXT PRIMARY KEY, version TEXT, hash TEXT, drift TEXT, status TEXT, ts TEXT, activity TEXT DEFAULT '{}');
 CREATE TABLE alerts_ack(key TEXT PRIMARY KEY, who TEXT, ts TEXT);
+CREATE TABLE test_results(id TEXT PRIMARY KEY, robot TEXT, session TEXT, test_id TEXT, name TEXT, outcome TEXT, started TEXT, duration_s REAL, dut TEXT, serial TEXT,
+                          report TEXT, monitor TEXT, report_file TEXT, ts TEXT, analysis TEXT DEFAULT '{}', files TEXT DEFAULT '{}');
+CREATE TABLE logs(n INTEGER PRIMARY KEY AUTOINCREMENT, robot TEXT, session TEXT, ts TEXT, line TEXT);
+CREATE INDEX logs_robot ON logs(robot, n);
 CREATE TABLE conflicts(event_id TEXT PRIMARY KEY, reason TEXT);
 """
-TABLES = ("users", "robots", "robot_keys", "alerts_ack", "groups", "group_members", "configs", "versions", "changes", "deployments", "deployment_robots", "reports", "conflicts")
+TABLES = ("users", "robots", "robot_keys", "alerts_ack", "test_results", "logs", "groups", "group_members", "configs", "versions", "changes", "deployments", "deployment_robots", "reports", "conflicts")
 
 # legal moves of a version through its life
 TRANSITIONS = {"development": ("candidate",), "candidate": ("released", "development"), "released": ("retired",), "retired": ()}
@@ -71,7 +75,8 @@ class Store:
         elif node_id and row["value"] != node_id:
             raise ValueError("this database belongs to node %s" % row["value"])
         self.node_id = self.conn.execute("SELECT value FROM meta WHERE key='node_id'").fetchone()["value"]
-        if self.conn.execute("SELECT name FROM sqlite_master WHERE name='users'").fetchone() is None:
+        have = {r["name"] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if any(t not in have for t in TABLES):               # a new database, or one made by an older version: the projection is replayed from the log
             self.rebuild()
 
     # ------------------------------------------------------------------ meta
@@ -225,7 +230,7 @@ def apply_event(conn, ev):
         if p.get("key_plain"):                                   # a robot imported by scan: the fleet keeps the key to push to it (it never shows it)
             ex("INSERT OR REPLACE INTO robot_keys VALUES(?,?)", p["id"], p["key_plain"])
     elif t == "robot.updated":
-        for k in ("name", "notes", "endpoint"):
+        for k in ("name", "notes", "endpoint", "type"):
             if k in p:
                 ex("UPDATE robots SET %s=? WHERE id=?" % k, p[k], p["id"])
         if "tags" in p:
@@ -285,5 +290,13 @@ def apply_event(conn, ev):
     elif t == "robot.reported":
         ex("INSERT OR REPLACE INTO reports VALUES(?,?,?,?,?,?,?)", p["robot"], p.get("version"), p.get("hash"), json.dumps(p.get("drift", [])), p.get("status", "ok"), ts,
            json.dumps(p.get("activity", {})))
+    elif t == "robot.test_result":
+        r = p["report"]
+        ex("INSERT OR REPLACE INTO test_results VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", p["id"], p["robot"], p.get("session", ""), r.get("test_id", ""), r.get("name", ""),
+           r.get("outcome", ""), r.get("started", ""), r.get("duration_s"), (r.get("dut") or {}).get("name", ""), (r.get("dut") or {}).get("serial", ""),
+           json.dumps(r), json.dumps(p.get("monitor", {})), p.get("report_file", ""), ts, json.dumps(p.get("analysis", {})), json.dumps(p.get("files", {})))
+    elif t == "robot.log":
+        for ln in p.get("lines", []):
+            ex("INSERT INTO logs(robot, session, ts, line) VALUES(?,?,?,?)", p["robot"], p.get("session", ""), ts, ln)
     elif t == "alert.acknowledged":
         ex("INSERT OR REPLACE INTO alerts_ack VALUES(?,?,?)", p["key"], ev["actor"], ts)

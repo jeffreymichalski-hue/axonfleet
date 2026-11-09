@@ -47,7 +47,12 @@ def verify_password(password: str, salt: str, pw_hash: str) -> bool:
     return hmac.compare_digest(hash_password(password, salt)[1], pw_hash)
 
 
-def check_password_rules(password: str):
+FIRST_LOGIN = ("admin", "admin")          # the first administrator may be admin / admin; the Users page warns until it is changed
+
+
+def check_password_rules(password: str, username: str = None):
+    if (username, password) == FIRST_LOGIN:
+        return None
     if len(password) < 8:
         return "a password needs at least 8 characters"
     return None

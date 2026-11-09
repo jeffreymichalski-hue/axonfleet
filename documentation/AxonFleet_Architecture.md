@@ -1,6 +1,6 @@
 # AxonFleet Architecture
 
-*Versioned, reviewed robot configurations for a fleet of Apptronik robots. Prototype 0.2.0, November 2026. Jeff Michalski (Mich), jeffreymichalski@apptronik.com.*
+*Versioned, reviewed robot configurations for a fleet of Apptronik robots. Prototype 0.4.0, November 2026. Jeff Michalski (Mich), jeffreymichalski@apptronik.com.*
 
 ## 1. What It Is For
 
@@ -44,6 +44,16 @@ Nobody types a robot id or handles a key. AxonDrive (0.8.22, `fleetlink.py`) bro
 ### 2.5 Live activity, warnings and alerts
 
 Every 5 s an imported AxonDrive reports what it is doing: connected, motors, cycles, working-counter misses, enabled drives, E-STOP, link, drive faults, the configuration loaded and whether it is unsaved, a test running and the last test's verdict. The dashboard shows this live for every robot and refreshes itself. From the reports and the fleet's own state the server derives **alerts** (E-STOP asserted, link lost, drive faults, no report for 90 s, a failed apply) and **warnings** (configuration drift, a deployment not yet applied, a robot that never reported, a deployment that could not be delivered, a test that failed, a change request waiting more than two days, sync conflicts). Anyone with limited edit or above can **acknowledge** one; the acknowledgement is an event like everything else, so it shows who and when, and the alert returns if the condition recurs after a clear.
+
+### 2.6 Test results and session logs
+
+When a test ends on an imported AxonDrive, its report (steps, verdicts, DUT, duration) and the Monitor's recording of every motor over the test (decimated to 50 Hz) are sent to the fleet, which keeps them in a **test repository** indexed per robot, newest first: the **Tests** page lists them, opens one to its steps, and plots the recorded signals in the browser (pick the motor and the signals). The dashboard shows a test running live and its last verdict, which links to the robot's history. Every **Status Log** line of every session is sent too, and the **Logs** page shows them newest first, filtered by robot or session and searched by words. Both arrive as events, so the read-only Mac host has them after a sync.
+
+The recording is the whole test: from AxonDrive 0.8.24 a session recorder writes every motor's 400 Hz history to `reports/<test>_monitor_<motor>.csv` from the moment a test starts to the moment it ends, and `analysis.py` turns it into `<test>_analysis.json` (per-signal min, max, mean, RMS, standard deviation, peak to peak, and the tracking error of position, velocity and effort against their commands). The result sent to the fleet carries the analysis, a 50 Hz copy of each recording, and the paths of the files. **When AxonFleet runs on the same machine as AxonDrive** (the bench on AL-0427: `~/repos/axondrive` beside `~/repos/axonfleet`), the Tests page opens the report text, the full recordings and the analysis file straight from AxonDrive's `reports/` folder, read only, never outside the folder the robot named; on the remote host the same page shows the analysis tables and the 50 Hz copy, which synced as part of the result.
+
+### 2.7 Readable configurations
+
+A configuration is shown as tables, not JSON: per motor, Identity, Limits, Home, Manual, Control, Mechanics and a Moves table (one column per move), then Couplings, with the same names and units AxonDrive's Parameters page uses. A diff is a table of motor, group, parameter, was, now, units. The raw JSON stays behind a "developers" link.
 
 ## 3. How It Is Built
 
@@ -107,7 +117,7 @@ axonfleet/
   axondrive_io.py  AxonDrive system configuration <-> payload
   __main__.py      serve | peer | sync | verify | import | export | agent
   web/             index.html, app.css, app.js (no framework, no build)
-tests/             test_core.py, test_sync.py, test_server.py, test_discovery.py (23 tests, loopback server and a simulated robot included)
+tests/             test_core.py, test_sync.py, test_server.py, test_discovery.py (24 tests, loopback server and a simulated robot included)
 demo/              configs/ four torso-arm configurations; seed.py (users of every role, groups, the configurations as versions);
                    sim_robots.py (simulated robots that announce themselves, report, and now and then press E-STOP or drift)
 ```
@@ -122,7 +132,7 @@ configs(name, robot_type)
 versions(id, config, number, state, payload, payload_hash, parent, author, notes, decided_by, decided_at)
 changes(id, version, summary, rationale, payload, payload_hash, status, author, reviewer, comment)
 deployments(id, version, target_kind, target_name, created_by)   deployment_robots(deployment, robot, status, hash)
-reports(robot, version, hash, drift, status, ts, activity)   alerts_ack(key, who, ts)   robot_keys(robot, key_plain)   conflicts(event_id, reason)
+reports(robot, version, hash, drift, status, ts, activity)   alerts_ack(key, who, ts)   test_results(id, robot, session, test_id, outcome, started, duration_s, report, monitor, analysis, files)   logs(n, robot, session, ts, line)   robot_keys(robot, key_plain)   conflicts(event_id, reason)
 ```
 
 SQLite was chosen over a server database because the brief asks for a local application that works alone, and over a NoSQL store because the data is small, relational and must replay deterministically. The event log is the only thing that needs to be durable; the tables are rebuilt from it. Moving the log to PostgreSQL later changes `db.py` only.
@@ -144,6 +154,8 @@ python run_axondrive.py --sim                         # (in ~/repos/axondrive) t
 3. **Remote configuration management**: open `arm_rcm v4` (candidate), review the open change request (sign in as marco), approve it, deploy to the canary group; the simulated robots receive it and turn `in sync`. Sign in on the Mac's read-only host to show the same pages with nothing editable.
 4. **Security and roles**: sign in as vlad (view only: no parameter values), vera (view), ed (edits a development version, cannot release), maria (cannot release her own version; marco can); the Audit page shows every action with who and when; the sync page shows the event chain verifying.
 5. **Warnings and alerts**: the simulated robots press E-STOP, lose the link, fail a test and edit their own files at random: the dashboard's alert cards and the list react within 5 s; acknowledge one and it moves down with the acknowledger's name.
+6. **Tests, analysis and logs**: run `t_R001` on the bench; Tests lists it within seconds with its verdict, opens to the steps, the analysis per motor (tracking error, statistics by group), the files on this machine and the three motors' recorded signals with plain names; the simulated robots add passed and failed runs of their own. Logs shows the bench's Status Log, searchable (try "enable" or "analysis").
+7. **Sign-in**: the seed's first login is admin / admin; the Users page warns until it is changed.
 
 ## 8. Prototype Status and Next Steps
 

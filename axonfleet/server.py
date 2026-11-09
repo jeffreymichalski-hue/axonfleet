@@ -67,7 +67,8 @@ class App:
             return {"ok": True, "_clear_cookie": True}
         if parts == ["me"]:
             need_login()
-            return {"username": u.username, "role": u.role, "permissions": auth.permissions_of(u.role), "read_only": self.read_only}
+            return {"username": u.username, "role": u.role, "permissions": auth.permissions_of(u.role), "read_only": self.read_only,
+                    "warnings": f.warnings_for_admin() if auth.can(u.role, "users.manage") else [], "csrf": sess["csrf"]}
         if method == "POST" and self.read_only:
             raise Denied("this host is read-only: make changes on the fleet host")
         need_login()
@@ -78,6 +79,17 @@ class App:
                 key = f.register_robot(u, body["id"], body["type"], body.get("name"), body.get("tags", []), body.get("notes", ""))
                 return {"ok": True, "key": key}
             return f.robots(u)
+        if parts == ["tests"]:
+            return f.tests(u, g("robot"), int(g("limit", 200)))
+        if len(parts) == 2 and parts[0] == "tests":
+            return f.test_result(u, parts[1])
+        if len(parts) == 3 and parts[0] == "tests" and parts[2] == "file":
+            path, text = f.robot_file(u, parts[1], g("which", ""), g("motor"))
+            return {"path": path, "text": text}
+        if parts == ["logs"]:
+            return f.logs(u, g("robot"), g("q", ""), g("session"), int(g("limit", 300)), g("before"))
+        if parts == ["sessions"]:
+            return f.sessions(u, g("robot"))
         if parts == ["alerts"]:
             return f.alerts(u)
         if parts == ["alerts", "ack"] and method == "POST":
@@ -186,7 +198,14 @@ class App:
         if path == "/api/robot/report":
             if self.read_only:
                 raise Denied("this host is read-only: report to the fleet host")
-            return self.fleet.robot_report(rid, key, obj.get("version"), obj.get("hash"), obj.get("drift", []), obj.get("status", "ok"), obj.get("activity"))
+            out = self.fleet.robot_report(rid, key, obj.get("version"), obj.get("hash"), obj.get("drift", []), obj.get("status", "ok"), obj.get("activity"))
+            if obj.get("log"):
+                out["logged"] = self.fleet.robot_log(rid, key, obj.get("session"), obj["log"])
+            return out
+        if path == "/api/robot/test_result":
+            if self.read_only:
+                raise Denied("this host is read-only")
+            return self.fleet.robot_test_result(rid, key, obj.get("session"), obj.get("report"), obj.get("monitor"), obj.get("report_file", ""))
         raise FleetError("no such robot call")
 
 
@@ -239,7 +258,7 @@ class Handler(BaseHTTPRequestHandler):
         path, query = url.path, urllib.parse.parse_qs(url.query)
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n) if n else b""
-        if n > 4_000_000:
+        if n > 40_000_000:
             return self._send(413, {"error": "too large"})
         try:
             if path.startswith("/api/sync/"):

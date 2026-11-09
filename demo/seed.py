@@ -22,10 +22,10 @@ def main():
     f = Fleet(a.db)
     if f.has_users():
         print("that database already has users; use --db for a fresh one (or delete it)"); return 1
-    root = f.bootstrap_admin("admin", PW)
+    root = f.bootstrap_admin("admin", "admin")                            # the demo's first login: admin / admin
     for n, r in (("maria", "manager"), ("marco", "manager"), ("ed", "limited_edit"), ("vera", "view"), ("vlad", "view_only")):
         f.create_user(root, n, PW, r)
-    u = {n: f.login(n, PW) for n in ("admin", "maria", "marco", "ed")}
+    u = {n: f.login(n, PW) for n in ("maria", "marco", "ed")}; u["admin"] = root
     for g, k in (("lab", "lab"), ("canary", "canary"), ("production", "production")):
         f.create_group(u["maria"], g, k, "%s robots" % k)
     f.create_config(u["ed"], "arm_rcm", "torso_arm", "torso arm with the 12 kg RCM fixture")
@@ -41,7 +41,7 @@ def main():
     stiff = f.version(u["ed"], vids["torso_arm_stiff"])["payload"]
     stiff["system"]["motors"][2]["home"]["ff"] = 10.0
     f.request_change(u["ed"], vids["torso_arm_stiff"], stiff, "rotary feed-forward 10 N", "the rotary joint sags with the stiffer linear gains; measured on A2-101")
-    print("seeded %s\nusers (password %s): admin (admin), maria and marco (managers), ed (limited edit), vera (view), vlad (view only)" % (a.db, PW))
+    print("seeded %s\nsign in as admin / admin; the others use password %s: maria and marco (managers), ed (limited edit), vera (view), vlad (view only)" % (a.db, PW))
     print("versions:", ", ".join("%s v%d %s" % (v["config"], v["number"], v["state"]) for v in f.versions(root)))
     return 0
 

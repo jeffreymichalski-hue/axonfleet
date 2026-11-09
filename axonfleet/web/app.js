@@ -37,14 +37,15 @@ function loginPage() {
 }
 function nav() {
   var items = [["dashboard", "Dashboard"], ["robots", "Robots"], ["groups", "Groups"], ["versions", "Configurations"], ["changes", "Changes"], ["deployments", "Deployments"]];
-  if (can("audit.view")) { items.push(["audit", "Audit"]); }
+  if (can("deployments.view")) { items.push(["tests", "Tests"]); }
+  if (can("audit.view")) { items.push(["logs", "Logs"], ["audit", "Audit"]); }
   if (can("users.manage")) { items.push(["users", "Users"], ["sync", "Sync"]); }
   $("#nav").innerHTML = items.map(function (i) { return '<a href="#' + i[0] + '" data-p="' + i[0] + '">' + i[1] + "</a>"; }).join("");
   $("#who").innerHTML = esc(ME.username) + " (" + esc(INFO.labels[ME.role]) + ")" + (ME.read_only ? " - read-only host" : "") + ' <button class="sec" id="out">Sign out</button>';
   $("#out").onclick = function () { post("/api/logout").then(function () { ME = null; CSRF = null; loginPage(); }); };
 }
 function go(p) { PAGE = p; if (p !== "dashboard") { stopLive(); } document.querySelectorAll("#nav a").forEach(function (a) { a.className = a.dataset.p === p ? "on" : ""; }); (PAGES[p] || PAGES.dashboard)().catch(fail); }
-window.addEventListener("hashchange", function () { if (ME) { go(location.hash.slice(1) || "dashboard"); } });
+window.addEventListener("hashchange", function () { if (ME) { go(location.hash.slice(1).split("?")[0] || "dashboard"); } });
 
 /* ---------------------------------------------------------------- pages */
 var PAGES = {};
@@ -146,18 +147,15 @@ PAGES.versions = function () {
     document.querySelectorAll("a.open").forEach(function (a) { a.onclick = function (e) { e.preventDefault(); openVersion(a.dataset.v); }; });
   });
 };
-function diffTable(rows) {
-  if (!rows.length) { return '<p class="muted">no differences</p>'; }
-  return "<table><tr><th>Parameter</th><th>Was</th><th>Now</th><th></th></tr>" + rows.map(function (d) { return '<tr class="changed"><td>' + esc(d.path) + "</td><td>" + esc(fmt(d.old)) + '</td><td class="val">' + esc(fmt(d.new)) + "</td><td>" + esc(d.kind) + "</td></tr>"; }).join("") + "</table>";
-}
+function diffTable(rows, types) { return CV.renderDiff(rows, types || {}); }
 function openVersion(id) {
   if (!can("versions.read")) { return toast("your role sees the list of versions, not their contents", true); }
   get("/api/versions/" + id).then(function (v) {
     var h = "<h1>" + esc(v.label) + " " + pill(v.state) + '</h1><p class="muted">by ' + esc(v.author) + " on " + esc(v.created.slice(0, 16)) + (v.parent ? ' - forked from <a href="#" id="par">' + esc(v.parent) + "</a>" : "") + (v.decided_by ? " - " + esc(v.state) + " by " + esc(v.decided_by) + " on " + esc(v.decided_at.slice(0, 16)) : "") + "</p><p>" + esc(v.notes) + "</p>";
     h += '<p>hash <code>' + esc(v.payload_hash.slice(0, 16)) + "</code>" + (v.parent ? ' - <a href="#" id="dp">differences from its parent</a>' : "") + "</p><div id='d'></div>";
     var acts = [];
-    if (v.state === "development" && can("versions.edit_dev")) { acts.push('<form id="ed"><textarea name="payload">' + esc(JSON.stringify(v.payload, null, 1)) + '</textarea><input name="notes" value="' + esc(v.notes) + '" style="width:60%" placeholder="notes"><button>Save edit (development: no review needed)</button></form>'); }
-    if (v.state === "candidate" && can("changes.request")) { acts.push('<h2>Request a change</h2><p class="muted">A candidate changes only through a documented, reviewed and approved request.</p><form id="rq"><textarea name="payload">' + esc(JSON.stringify(v.payload, null, 1)) + '</textarea><input name="summary" placeholder="summary" style="width:30%"><input name="rationale" placeholder="rationale (why)" style="width:60%"><button>Submit for review</button></form>'); }
+    if (v.state === "development" && can("versions.edit_dev")) { acts.push('<details class="raw"><summary>Edit the raw configuration (developers)</summary><form id="ed"><textarea name="payload">' + esc(JSON.stringify(v.payload, null, 1)) + '</textarea><input name="notes" value="' + esc(v.notes) + '" style="width:60%" placeholder="notes"><button>Save edit (development: no review needed)</button></form></details>'); }
+    if (v.state === "candidate" && can("changes.request")) { acts.push('<h2>Request a change</h2><p class="muted">A candidate changes only through a documented, reviewed and approved request.</p><details class="raw"><summary>Edit the raw configuration and submit (developers)</summary><form id="rq"><textarea name="payload">' + esc(JSON.stringify(v.payload, null, 1)) + '</textarea><input name="summary" placeholder="summary" style="width:30%"><input name="rationale" placeholder="rationale (why)" style="width:60%"><button>Submit for review</button></form></details>'); }
     var b = [];
     if (v.state === "development" && can("versions.promote")) { b.push('<button data-to="candidate">Promote to candidate</button>'); }
     if (v.state === "candidate" && can("versions.release")) { b.push('<button data-to="released">Release</button>'); }
@@ -169,10 +167,10 @@ function openVersion(id) {
     }
     h += "<p>" + b.join(" ") + "</p>" + acts.join("") + "<h2>Change requests</h2>" + (v.changes.length ? "<table><tr><th>Change</th><th>Status</th><th>By</th><th>Reviewer</th></tr>" + v.changes.map(function (c) { return '<tr><td><a href="#changes">' + esc(c.summary) + "</a></td><td>" + pill(c.status) + "</td><td>" + esc(c.author) + "</td><td>" + esc(c.reviewer || "") + "</td></tr>"; }).join("") + "</table>" : '<p class="muted">none</p>');
     h += "<h2>Deployments</h2>" + (v.deployments.length ? "<table><tr><th>Target</th><th>By</th><th>When</th></tr>" + v.deployments.map(function (d) { return "<tr><td>" + esc(d.target_kind) + " " + esc(d.target_name) + "</td><td>" + esc(d.created_by) + "</td><td>" + esc(d.created.slice(0, 16)) + "</td></tr>"; }).join("") + "</table>" : '<p class="muted">none</p>');
-    h += "<h2>Payload</h2><pre>" + esc(JSON.stringify(v.payload, null, 1)) + "</pre>";
+    h += "<h2>Configuration</h2>" + CV.render(v.payload) + '<details class="raw"><summary>raw JSON (for developers)</summary><pre>' + esc(JSON.stringify(v.payload, null, 1)) + "</pre></details>";
     show(h);
     if ($("#par")) { $("#par").onclick = function (e) { e.preventDefault(); openVersion(v.parent); }; }
-    if ($("#dp")) { $("#dp").onclick = function (e) { e.preventDefault(); get("/api/versions/" + v.parent + "/diff?to=" + v.id).then(function (d) { $("#d").innerHTML = "<h2>" + esc(d.a) + " to " + esc(d.b) + "</h2>" + diffTable(d.changes); }).catch(fail); }; }
+    if ($("#dp")) { $("#dp").onclick = function (e) { e.preventDefault(); get("/api/versions/" + v.parent + "/diff?to=" + v.id).then(function (d) { $("#d").innerHTML = "<h2>" + esc(d.a) + " to " + esc(d.b) + "</h2>" + diffTable(d.changes, CV.motorTypes(v.payload)); }).catch(fail); }; }
     document.querySelectorAll("button[data-to]").forEach(function (bt) { bt.onclick = function () { var to = bt.dataset.to, reason = "", ovr = ""; if (to !== "candidate") { reason = prompt("Reason / release notes:") || ""; } post("/api/versions/" + v.id + "/promote", {to: to, reason: reason}).then(function () { openVersion(v.id); }).catch(function (e) { if (can("admin.override") && /override/.test(e.message)) { ovr = prompt(e.message + "\n\nAdmin override reason (recorded):") || ""; if (ovr) { return post("/api/versions/" + v.id + "/promote", {to: to, reason: reason, override_reason: ovr}).then(function () { openVersion(v.id); }).catch(fail); } } fail(e); }); }; });
     if ($("#fork")) { $("#fork").onclick = function () { post("/api/versions/" + v.id + "/fork", {}).then(function (r) { openVersion(r.id); }).catch(fail); }; }
     if ($("#dep")) { $("#dep").onclick = function () { post("/api/versions/" + v.id + "/deploy", {target_kind: $("#tk").value, target_name: $("#tn").value}).then(function () { toast("deployment created"); openVersion(v.id); }).catch(fail); }; }
@@ -208,10 +206,12 @@ PAGES.audit = function () {
 };
 PAGES.users = function () {
   return get("/api/users").then(function (us) {
-    show("<h1>Users</h1><form class='row' id='f'><input name='username' placeholder='user name' required><input name='password' type='password' placeholder='password' required><select name='role'>" + INFO.roles.map(function (r) { return '<option value="' + r + '">' + esc(INFO.labels[r]) + "</option>"; }).join("") + "</select><button>Create</button></form>" +
+    show("<h1>Users</h1>" + (ME.warnings && ME.warnings.length ? '<div class="banner">' + esc(ME.warnings.join("; ")) + '</div>' : "") +
+      "<p>Change a password: <input id='pwu' placeholder='user name' value='" + esc(ME.username) + "'> <input id='pwp' type='password' placeholder='new password (8+)'> <button id='pwb' class='sec'>Change</button></p><form class='row' id='f'><input name='username' placeholder='user name' required><input name='password' type='password' placeholder='password' required><select name='role'>" + INFO.roles.map(function (r) { return '<option value="' + r + '">' + esc(INFO.labels[r]) + "</option>"; }).join("") + "</select><button>Create</button></form>" +
       "<table><tr><th>User</th><th>Role</th><th>Active</th><th>Since</th></tr>" + us.map(function (u) { return "<tr><td>" + esc(u.username) + "</td><td><select class='role' data-u='" + esc(u.username) + "'>" + INFO.roles.map(function (r) { return '<option value="' + r + '"' + (r === u.role ? " selected" : "") + ">" + esc(INFO.labels[r]) + "</option>"; }).join("") + "</select></td><td><input type='checkbox' class='act' data-u='" + esc(u.username) + "'" + (u.active ? " checked" : "") + "></td><td>" + esc(u.created.slice(0, 10)) + "</td></tr>"; }).join("") + "</table>" +
       "<p class='muted'>View only: the fleet, groups and the list of versions. View: parameter values, diffs, changes, deployments and the audit trail. Limited edit: development versions, change requests, deployments to lab robots. Manager: review, promote, release, deploy, robots and groups. Admin: users, sync, policy, overrides.</p>");
     $("#f").onsubmit = function (e) { e.preventDefault(); var f = e.target; post("/api/users", {username: f.username.value, password: f.password.value, role: f.role.value}).then(function () { go("users"); }).catch(fail); };
+    $("#pwb").onclick = function () { post("/api/users/" + $("#pwu").value, {password: $("#pwp").value}).then(function () { toast("password changed"); return get("/api/me"); }).then(function (me) { ME = me; go("users"); }).catch(fail); };
     document.querySelectorAll("select.role").forEach(function (s) { s.onchange = function () { post("/api/users/" + s.dataset.u, {role: s.value}).then(function () { toast("role changed"); }).catch(function (e) { fail(e); go("users"); }); }; });
     document.querySelectorAll("input.act").forEach(function (c) { c.onchange = function () { post("/api/users/" + c.dataset.u, {active: c.checked}).then(function () { toast("saved"); }).catch(function (e) { fail(e); go("users"); }); }; });
   });
@@ -227,5 +227,97 @@ PAGES.sync = function () {
     if ($("#now")) { $("#now").onclick = function () { post("/api/sync/now").then(function (r) { toast("pushed " + r.pushed + ", pulled " + r.pulled + ", rejected " + r.rejected); go("sync"); }).catch(fail); }; }
     $("#can").onchange = function () { post("/api/policy", {require_canary: $("#can").checked}).then(function () { toast("policy saved"); }).catch(fail); };
   });
+};
+
+/* ---------------------------------------------------------------- tests: the report repository */
+function verdict(o) { o = (o || "").toUpperCase(); return '<span class="pill ' + (o === "PASS" ? "in_sync" : (o === "RUNNING" ? "update_pending" : "failed")) + '">' + esc(o || "?") + "</span>"; }
+PAGES.tests = function () {
+  stopLive();
+  var robot = (location.hash.split("?")[1] || "").replace("robot=", "");
+  return get("/api/tests" + (robot ? "?robot=" + encodeURIComponent(robot) : "")).then(function (ts) {
+    show("<h1>Test results" + (robot ? " of " + esc(robot) : "") + '</h1><p class="muted">Every test run on an imported robot, newest first. Open one for the steps and the recorded signals.</p>' +
+      (ts.length ? "<table><tr><th>When</th><th>Robot</th><th>Test</th><th>Name</th><th>DUT</th><th>Verdict</th><th>Duration</th><th>Session</th></tr>" + ts.map(function (t) {
+        return "<tr><td>" + esc((t.started || t.ts).slice(0, 19).replace("T", " ")) + "</td><td>" + esc(t.robot) + '</td><td><a href="#" class="tr" data-t="' + esc(t.id) + '">' + esc(t.test_id) + "</a></td><td>" + esc(t.name) + "</td><td>" + esc(t.dut) + (t.serial ? " " + esc(t.serial) : "") + "</td><td>" + verdict(t.outcome) + "</td><td>" + (t.duration_s != null ? t.duration_s + " s" : "") + "</td><td class='muted'>" + esc(t.session) + "</td></tr>";
+      }).join("") + "</table>" : '<p class="muted">no test results yet - run a test on an imported AxonDrive</p>'));
+    document.querySelectorAll("a.tr").forEach(function (a) { a.onclick = function (e) { e.preventDefault(); openTest(a.dataset.t); }; });
+  });
+};
+function openTest(id) {
+  get("/api/tests/" + id).then(function (t) {
+    var r = t.report;
+    var h = "<h1>" + esc(r.test_id) + " " + verdict(r.outcome) + '</h1><p class="muted">' + esc(r.name) + " - robot " + esc(t.robot) + " - started " + esc(r.started || "") + (r.duration_s != null ? " - " + r.duration_s + " s" : "") + (r.dut ? " - DUT " + esc(r.dut.name) + " " + esc(r.dut.serial || "") : "") + (t.report_file ? " - " + esc(t.report_file) : "") + "</p>";
+    if (r.description) { h += "<p>" + esc(r.description) + "</p>"; }
+    h += "<h2>Steps</h2><table><tr><th>#</th><th>Step</th><th>Status</th><th>Start</th><th>End</th><th>Detail</th></tr>" + (r.steps || []).map(function (s) {
+      return '<tr><td>' + (s.index + 1) + "</td><td>" + esc(s.label) + "</td><td>" + verdict(s.status) + "</td><td>" + esc(s.t_start_s == null ? "" : s.t_start_s) + "</td><td>" + esc(s.t_end_s == null ? "" : s.t_end_s) + "</td><td>" + esc(s.detail) + "</td></tr>";
+    }).join("") + "</table>";
+    var an = t.analysis || {}, motors = Object.keys(an).filter(function (k) { return an[k] && an[k].signals; });
+    if (motors.length) {
+      h += "<h2>Analysis</h2>";
+      motors.forEach(function (mk) {
+        var a = an[mk], tr = a.tracking || {};
+        h += "<h3>" + esc(mk) + ' <span class="muted">' + a.samples + " samples, " + (+a.duration_s).toFixed(1) + " s" + (a.rate_hz ? " at " + a.rate_hz + " Hz" : "") + "</span></h3>";
+        var tk = Object.keys(tr);
+        if (tk.length) { h += '<table class="cfg"><tr><th>Tracking</th><th>Max error</th><th>RMS error</th><th>Mean</th><th>Units</th></tr>' + tk.map(function (k) { return "<tr><td>" + esc(tr[k].label) + '</td><td><b>' + (+tr[k].max_abs).toPrecision(4) + "</b></td><td>" + (+tr[k].rms).toPrecision(4) + "</td><td>" + (+tr[k].mean).toPrecision(3) + "</td><td>" + esc(tr[k].unit) + "</td></tr>"; }).join("") + "</table>"; }
+        var sig = a.signals, cats = {};
+        Object.keys(sig).forEach(function (k) { var c = sig[k].category + " - " + sig[k].group; (cats[c] = cats[c] || []).push(k); });
+        h += '<div class="cfgcols">' + Object.keys(cats).sort().map(function (c) {
+          return "<div><h4>" + esc(c) + '</h4><table class="cfg"><tr><th>Signal</th><th>Min</th><th>Max</th><th>Mean</th><th>RMS</th><th>P-P</th><th>Units</th></tr>' + cats[c].sort().map(function (k) { var x = sig[k]; return "<tr><td>" + esc(x.label) + "</td><td>" + (+x.min).toPrecision(4) + "</td><td>" + (+x.max).toPrecision(4) + "</td><td>" + (+x.mean).toPrecision(4) + "</td><td>" + (+x.rms).toPrecision(4) + "</td><td>" + (+x.p2p).toPrecision(4) + "</td><td>" + esc(x.unit) + "</td></tr>"; }).join("") + "</table></div>";
+        }).join("") + "</div>";
+      });
+    }
+    var fl = t.files_local || {}, fnames = t.files || {};
+    var links = [];
+    ["report_txt", "report_csv", "report_json", "analysis"].forEach(function (k) { if (fl[k]) { links.push('<a href="#" class="rf" data-w="' + k + '">' + esc(fnames[k].split("/").pop()) + "</a>"); } });
+    Object.keys(fnames.monitor || {}).forEach(function (mk) { if ((fl.monitor || {})[mk]) { links.push('<a href="#" class="rf" data-w="monitor" data-m="' + esc(mk) + '">' + esc(fnames.monitor[mk].split("/").pop()) + "</a>"); } });
+    if (links.length) { h += "<h2>Files on this machine</h2><p>" + links.join(" &nbsp; ") + '</p><pre id="filebox" style="display:none;max-height:360px"></pre>'; }
+    var mons = Object.keys(t.monitor).filter(function (k) { return t.monitor[k]; });
+    h += "<h2>Recorded signals</h2>" + (mons.length ? '<p>Motor <select id="mon">' + mons.map(function (k) { return "<option>" + esc(k) + "</option>"; }).join("") + '</select> Signals <span id="sigs"></span></p><canvas id="plot" width="1200" height="360" style="width:100%;max-width:1200px;background:var(--field);border:1px solid var(--edge)"></canvas><p class="muted" id="plotnote"></p>' : '<p class="muted">no recording was sent with this result</p>');
+    h += '<p><a href="#tests">back to the list</a></p>';
+    show(h);
+    document.querySelectorAll("a.rf").forEach(function (a) { a.onclick = function (e) { e.preventDefault(); get("/api/tests/" + t.id + "/file?which=" + a.dataset.w + (a.dataset.m ? "&motor=" + encodeURIComponent(a.dataset.m) : "")).then(function (r) { var b = $("#filebox"); b.style.display = "block"; b.textContent = r.path + "\n\n" + (r.text.length > 200000 ? r.text.slice(0, 200000) + "\n... (" + r.text.length + " characters)" : r.text); }).catch(fail); }; });
+    if (mons.length) {
+      var parsed = {};
+      var parse = function (k) { if (!parsed[k]) { var lines = t.monitor[k].split("\n"), head = lines[0].split(","), cols = {}; head.forEach(function (c) { cols[c] = []; }); lines.slice(1).forEach(function (l) { if (!l) { return; } l.split(",").forEach(function (v, i) { cols[head[i]].push(v === "" ? NaN : +v); }); }); parsed[k] = {head: head, cols: cols}; } return parsed[k]; };
+      var chosen = {};
+      var draw = function () {
+        var d = parse($("#mon").value), c = $("#plot"), ctx = c.getContext("2d"), W = c.width, H = c.height, t0 = d.cols.t_s;
+        ctx.clearRect(0, 0, W, H); ctx.font = "12px sans-serif";
+        var names = d.head.slice(1).filter(function (n) { return chosen[n]; });
+        var lab = function (n) { var a = (t.analysis || {})[$("#mon").value]; return (a && a.signals && a.signals[n]) ? a.signals[n].label + (a.signals[n].unit ? " [" + a.signals[n].unit + "]" : "") : n; };
+        $("#sigs").innerHTML = d.head.slice(1).map(function (n) { return '<label style="margin-right:8px" title="' + esc(n) + '"><input type="checkbox" class="sig" data-n="' + esc(n) + '"' + (chosen[n] ? " checked" : "") + "> " + esc(lab(n)) + "</label>"; }).join("");
+        document.querySelectorAll("input.sig").forEach(function (cb) { cb.onchange = function () { chosen[cb.dataset.n] = cb.checked; draw(); }; });
+        if (!names.length) { ctx.fillStyle = "#888"; ctx.fillText("tick a signal", 20, 30); $("#plotnote").textContent = t0.length + " samples at 50 Hz, " + (t0[t0.length - 1] || 0).toFixed(1) + " s"; return; }
+        var pal = ["#0b7285", "#2b8a3e", "#e8590c", "#862e9c", "#c92a2a", "#1864ab", "#5f3dc4", "#495057"], band = (H - 20) / names.length, tmax = t0[t0.length - 1] || 1;
+        names.forEach(function (n, i) {
+          var ys = d.cols[n], lo = Infinity, hi = -Infinity; ys.forEach(function (y) { if (y === y) { lo = Math.min(lo, y); hi = Math.max(hi, y); } }); if (hi === lo) { hi = lo + 1; }
+          var y0 = 10 + i * band, col = pal[i % pal.length]; ctx.strokeStyle = "#ccc"; ctx.strokeRect(60, y0, W - 70, band - 6);
+          ctx.fillStyle = col; ctx.fillText(lab(n) + "  [" + lo.toPrecision(4) + " .. " + hi.toPrecision(4) + "]", 64, y0 + 12);
+          ctx.strokeStyle = col; ctx.beginPath(); var started = false;
+          for (var j = 0; j < ys.length; j++) { if (ys[j] !== ys[j]) { started = false; continue; } var x = 60 + (t0[j] / tmax) * (W - 70), y = y0 + band - 6 - ((ys[j] - lo) / (hi - lo)) * (band - 10); if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); } }
+          ctx.stroke();
+        });
+        ctx.fillStyle = "#888"; ctx.fillText("0 s", 60, H - 2); ctx.fillText(tmax.toFixed(1) + " s", W - 50, H - 2);
+      };
+      $("#mon").onchange = draw; draw();
+    }
+  }).catch(fail);
+}
+
+/* ---------------------------------------------------------------- logs: every AxonDrive session, searchable */
+PAGES.logs = function () {
+  stopLive();
+  var state = {robot: "", q: "", session: ""};
+  var render = function () {
+    return Promise.all([get("/api/logs?limit=300&robot=" + encodeURIComponent(state.robot) + "&q=" + encodeURIComponent(state.q) + "&session=" + encodeURIComponent(state.session)), get("/api/sessions")]).then(function (a) {
+      var ls = a[0], ss = a[1], robots = {}; ss.forEach(function (x) { robots[x.robot] = 1; });
+      show("<h1>Session logs</h1><p>Robot <select id=\"lr\"><option value=\"\">all</option>" + Object.keys(robots).sort().map(function (r) { return "<option" + (r === state.robot ? " selected" : "") + ">" + esc(r) + "</option>"; }).join("") +
+        '</select> Search <input id="lq" value="' + esc(state.q) + '" placeholder="words that must appear"> Session <select id="ls"><option value="">any</option>' + ss.filter(function (x) { return !state.robot || x.robot === state.robot; }).map(function (x) { return '<option value="' + esc(x.session) + '"' + (x.session === state.session ? " selected" : "") + ">" + esc(x.robot) + " " + esc(x.session) + " (" + x.lines + " lines)</option>"; }).join("") + '</select> <button id="lgo">Show</button></p>' +
+        '<p class="muted">Every Status Log line of every imported AxonDrive, newest first (' + ls.length + " shown).</p>" +
+        "<table><tr><th>Received</th><th>Robot</th><th>Session</th><th>Line</th></tr>" + ls.map(function (l) { return "<tr><td class='muted'>" + esc(l.ts.slice(0, 19).replace("T", " ")) + "</td><td>" + esc(l.robot) + "</td><td class='muted'>" + esc(l.session) + "</td><td>" + esc(l.line) + "</td></tr>"; }).join("") + "</table>");
+      $("#lgo").onclick = function () { state.robot = $("#lr").value; state.q = $("#lq").value; state.session = $("#ls").value; render().catch(fail); };
+      $("#lq").onkeydown = function (e) { if (e.key === "Enter") { $("#lgo").onclick(); } };
+    });
+  };
+  return render();
 };
 start();
