@@ -52,9 +52,12 @@ def main(argv=None):
     try:
         if args.cmd == "serve":
             from .server import make_server
-            srv = make_server(fleet, args.host, args.port, args.read_only, args.fleet_url or "http://%s:%d" % (_lan_ip(), args.port))
+            adv = args.fleet_url or "http://%s:%d" % (_lan_ip() if args.host in ("0.0.0.0", "") else args.host, args.port)     # the address robots can reach
+            srv = make_server(fleet, args.host, args.port, args.read_only, adv)
             url = "http://%s:%d/" % (args.host, args.port)
-            print("AxonFleet %s node %s at %s%s (database %s)" % (__version__, fleet.node_id, url, " read-only" if args.read_only else "", args.db))
+            print("AxonFleet %s node %s at %s%s (database %s); robots report to %s" % (__version__, fleet.node_id, url, " read-only" if args.read_only else "", args.db, adv))
+            if args.host in ("127.0.0.1", "localhost"):
+                print("note: bound to 127.0.0.1, so only robots on this machine can reach it; use --host 0.0.0.0 for robots on the LAN")
             if args.sync_every:
                 def loop():
                     while True:

@@ -17,7 +17,9 @@ from datetime import datetime, timezone
 from .diffing import canonical
 
 PROJECTION = """
-CREATE TABLE users(username TEXT PRIMARY KEY, salt TEXT, pw_hash TEXT, role TEXT, active INTEGER, created TEXT);
+CREATE TABLE users(username TEXT PRIMARY KEY, salt TEXT, pw_hash TEXT, role TEXT, active INTEGER, created TEXT, authority INTEGER DEFAULT 1, title TEXT DEFAULT '');
+CREATE TABLE reviews(id TEXT PRIMARY KEY, kind TEXT, subject TEXT, title TEXT, description TEXT, requested_by TEXT, created TEXT, reviewer TEXT, review_date TEXT,
+                     result TEXT, reason TEXT, status TEXT, data TEXT, completed TEXT);
 CREATE TABLE robots(id TEXT PRIMARY KEY, name TEXT, type TEXT, tags TEXT, notes TEXT, key_salt TEXT, key_hash TEXT, created TEXT, retired INTEGER DEFAULT 0, endpoint TEXT DEFAULT '', simulator INTEGER DEFAULT 0);
 CREATE TABLE robot_keys(robot TEXT PRIMARY KEY, key_plain TEXT);
 CREATE TABLE groups(name TEXT PRIMARY KEY, kind TEXT, description TEXT, created TEXT);
@@ -32,12 +34,13 @@ CREATE TABLE deployment_robots(deployment TEXT, robot TEXT, status TEXT, hash TE
 CREATE TABLE reports(robot TEXT PRIMARY KEY, version TEXT, hash TEXT, drift TEXT, status TEXT, ts TEXT, activity TEXT DEFAULT '{}');
 CREATE TABLE alerts_ack(key TEXT PRIMARY KEY, who TEXT, ts TEXT);
 CREATE TABLE test_results(id TEXT PRIMARY KEY, robot TEXT, session TEXT, test_id TEXT, name TEXT, outcome TEXT, started TEXT, duration_s REAL, dut TEXT, serial TEXT,
-                          report TEXT, monitor TEXT, report_file TEXT, ts TEXT, analysis TEXT DEFAULT '{}', files TEXT DEFAULT '{}');
+                          report TEXT, monitor TEXT, report_file TEXT, ts TEXT, analysis TEXT DEFAULT '{}', files TEXT DEFAULT '{}', n INTEGER);
+CREATE TABLE sessions(session TEXT PRIMARY KEY, robot TEXT, n INTEGER, first TEXT);
 CREATE TABLE logs(n INTEGER PRIMARY KEY AUTOINCREMENT, robot TEXT, session TEXT, ts TEXT, line TEXT);
 CREATE INDEX logs_robot ON logs(robot, n);
 CREATE TABLE conflicts(event_id TEXT PRIMARY KEY, reason TEXT);
 """
-TABLES = ("users", "robots", "robot_keys", "alerts_ack", "test_results", "logs", "groups", "group_members", "configs", "versions", "changes", "deployments", "deployment_robots", "reports", "conflicts")
+TABLES = ("users", "reviews", "sessions", "robots", "robot_keys", "alerts_ack", "test_results", "logs", "groups", "group_members", "configs", "versions", "changes", "deployments", "deployment_robots", "reports", "conflicts")
 
 # legal moves of a version through its life
 TRANSITIONS = {"development": ("candidate",), "candidate": ("released", "development"), "released": ("retired",), "retired": ()}
@@ -76,16 +79,20 @@ class Store:
             raise ValueError("this database belongs to node %s" % row["value"])
         self.node_id = self.conn.execute("SELECT value FROM meta WHERE key='node_id'").fetchone()["value"]
         have = {r["name"] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if any(t not in have for t in TABLES):               # a new database, or one made by an older version: the projection is replayed from the log
-            self.rebuild()
+        from . import __version__ as _v
+        if any(t not in have for t in TABLES) or self.meta("projection_version") != _v:
+            self.rebuild()                                   # a new database, an older version's, or new projector code: replayed from the log
+            self.set_meta("projection_version", _v)
 
     # ------------------------------------------------------------------ meta
     def meta(self, key, default=None):
-        r = self.conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
-        return r["value"] if r else default
+        with self.lock:
+            r = self.conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+            return r["value"] if r else default
 
     def set_meta(self, key, value):
-        self.conn.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (key, value))
+        with self.lock:
+            self.conn.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (key, value))
 
     # ------------------------------------------------------------------ events
     def append(self, actor: str, type_: str, payload: dict) -> dict:
@@ -114,10 +121,16 @@ class Store:
         d = dict(r); d["payload"] = json.loads(d["payload"]); return d
 
     def heads(self) -> dict:
-        return {r["origin"]: r["seq"] for r in self.conn.execute("SELECT origin, MAX(seq) AS seq FROM events GROUP BY origin")}
+        with self.lock:
+            return {r["origin"]: r["seq"] for r in self.conn.execute("SELECT origin, MAX(seq) AS seq FROM events GROUP BY origin")}
 
     def since(self, heads: dict, limit: int = 5000):
         """The events a peer that holds `heads` lacks, oldest first per origin."""
+        out = []
+        with self.lock:
+            return self._since(heads, limit)
+
+    def _since(self, heads, limit):
         out = []
         for origin in [r["origin"] for r in self.conn.execute("SELECT DISTINCT origin FROM events")]:
             for r in self.conn.execute("SELECT * FROM events WHERE origin=? AND seq>? ORDER BY seq LIMIT ?", (origin, int(heads.get(origin, 0)), limit)):
@@ -156,7 +169,9 @@ class Store:
     def verify_chain(self):
         """Problems found re-reading the whole log (empty list when sound)."""
         problems, last = [], {}
-        for r in self.conn.execute("SELECT * FROM events ORDER BY origin, seq"):
+        with self.lock:
+            rows = self.conn.execute("SELECT * FROM events ORDER BY origin, seq").fetchall()
+        for r in rows:
             ev = self._row(r)
             if event_hash(ev) != ev["hash"]:
                 problems.append("%s: hash does not match" % ev["id"])
@@ -175,7 +190,8 @@ class Store:
         if before_lamport:
             q += " AND lamport<?"; args.append(int(before_lamport))
         q += " ORDER BY lamport DESC, origin DESC, seq DESC LIMIT ?"; args.append(int(limit))
-        return [self._row(r) for r in self.conn.execute(q, args)]
+        with self.lock:
+            return [self._row(r) for r in self.conn.execute(q, args)]
 
     # ------------------------------------------------------------------ projection
     def rebuild(self):
@@ -195,14 +211,23 @@ class Store:
                 self.conn.execute("ROLLBACK"); raise
 
     def q(self, sql, args=()):
-        return [dict(r) for r in self.conn.execute(sql, args)]
+        with self.lock:                                      # one connection shared by the server's threads: every use takes the lock
+            return [dict(r) for r in self.conn.execute(sql, args)]
 
     def one(self, sql, args=()):
-        r = self.conn.execute(sql, args).fetchone()
-        return dict(r) if r else None
+        with self.lock:
+            r = self.conn.execute(sql, args).fetchone()
+            return dict(r) if r else None
 
 
 # ---------------------------------------------------------------------- the projector
+def _session(conn, session, robot, ts):
+    """L-001, L-002 ... : a session gets its number the first time the fleet hears of it."""
+    if conn.execute("SELECT 1 FROM sessions WHERE session=?", (session,)).fetchone() is None:
+        n = conn.execute("SELECT COALESCE(MAX(n), 0) + 1 AS n FROM sessions").fetchone()["n"]
+        conn.execute("INSERT INTO sessions VALUES(?,?,?,?)", (session, robot, n, ts))
+
+
 def _conflict(conn, ev, why):
     conn.execute("INSERT OR REPLACE INTO conflicts VALUES(?,?)", (ev["id"], why))
 
@@ -215,7 +240,9 @@ def apply_event(conn, ev):
     if t == "user.created":
         if one("SELECT 1 FROM users WHERE username=?", p["username"]):
             return _conflict(conn, ev, "user %s already exists" % p["username"])
-        ex("INSERT INTO users VALUES(?,?,?,?,1,?)", p["username"], p["salt"], p["pw_hash"], p["role"], ts)
+        ex("INSERT INTO users VALUES(?,?,?,?,1,?,?,?)", p["username"], p["salt"], p["pw_hash"], p["role"], ts, int(p.get("authority", {"view_only": 1, "view": 1, "limited_edit": 2, "manager": 3, "admin": 4}.get(p["role"], 1))), p.get("title", ""))
+    elif t == "user.authority_changed":
+        ex("UPDATE users SET authority=?, title=COALESCE(?, title) WHERE username=?", int(p["authority"]), p.get("title"), p["username"])
     elif t == "user.role_changed":
         ex("UPDATE users SET role=? WHERE username=?", p["role"], p["username"])
     elif t == "user.active_changed":
@@ -240,9 +267,44 @@ def apply_event(conn, ev):
     elif t == "group.created":
         if one("SELECT 1 FROM groups WHERE name=?", p["name"]):
             return _conflict(conn, ev, "group %s already exists" % p["name"])
-        ex("INSERT INTO groups VALUES(?,?,?,?)", p["name"], p["kind"], p.get("description", ""), ts)
+        ex("INSERT INTO groups VALUES(?,?,?,?)", p["name"], {"lab": "development", "canary": "testing"}.get(p["kind"], p["kind"]), p.get("description", ""), ts)   # "lab" was renamed
+    elif t == "group.updated":
+        if "description" in p:
+            ex("UPDATE groups SET description=? WHERE name=?", p["description"], p["name"])
+        if "kind" in p:
+            ex("UPDATE groups SET kind=? WHERE name=?", {"lab": "development", "canary": "testing"}.get(p["kind"], p["kind"]), p["name"])
+    elif t == "group.renamed":
+        if one("SELECT 1 FROM groups WHERE name=?", p["to"]):
+            return _conflict(conn, ev, "group %s already exists" % p["to"])
+        ex("UPDATE groups SET name=? WHERE name=?", p["to"], p["from"])
+        ex("UPDATE group_members SET grp=? WHERE grp=?", p["to"], p["from"])
+        ex("UPDATE deployments SET target_name=? WHERE target_kind='group' AND target_name=?", p["to"], p["from"])
     elif t == "group.member_added":
+        ex("DELETE FROM group_members WHERE robot=?", p["robot"])                                  # one group per robot
         ex("INSERT OR IGNORE INTO group_members VALUES(?,?)", p["group"], p["robot"])
+    elif t == "review.created":
+        ex("INSERT OR IGNORE INTO reviews VALUES(?,?,?,?,?,?,?,NULL,NULL,NULL,NULL,'pending',?,NULL)", p["id"], p["kind"], p.get("subject", ""), p.get("title", ""),
+           p.get("description", ""), ev["actor"], ts, json.dumps(p.get("data", {})))
+    elif t == "review.completed":
+        r = one("SELECT * FROM reviews WHERE id=?", p["id"])
+        if r is None or r["status"] != "pending":
+            return _conflict(conn, ev, "review is not pending")
+        ex("UPDATE reviews SET reviewer=?, review_date=?, title=?, description=?, result=?, reason=?, status='complete', completed=? WHERE id=?",
+           ev["actor"], p.get("review_date", ts[:10]), p.get("title", r["title"]), p.get("description", r["description"]), p["result"], p.get("reason", ""), ts, p["id"])
+        d = json.loads(r["data"] or "{}")
+        if p["result"] == "PASS" and r["kind"] == "robot_move":
+            for rb in d.get("robots") or [d.get("robot")]:
+                ex("DELETE FROM group_members WHERE robot=?", rb); ex("INSERT OR IGNORE INTO group_members VALUES(?,?)", d["to"], rb)
+        if r["kind"] == "config_change":
+            c = one("SELECT * FROM changes WHERE id=?", r["subject"])
+            if c is not None and c["status"] == "open":
+                if p["result"] == "PASS":
+                    v = one("SELECT state FROM versions WHERE id=?", c["version"])
+                    if v is not None and v["state"] == "candidate":
+                        ex("UPDATE versions SET payload=?, payload_hash=?, updated=? WHERE id=?", c["payload"], c["payload_hash"], ts, c["version"])
+                ex("UPDATE changes SET status=?, reviewer=?, comment=?, decided=? WHERE id=?", "approved" if p["result"] == "PASS" else "rejected", ev["actor"], p.get("reason", ""), ts, r["subject"])
+    elif t == "review.deleted":
+        ex("DELETE FROM reviews WHERE id=?", p["id"])
     elif t == "group.member_removed":
         ex("DELETE FROM group_members WHERE grp=? AND robot=?", p["group"], p["robot"])
     elif t == "config.created":
@@ -269,6 +331,8 @@ def apply_event(conn, ev):
     elif t == "change.requested":
         ex("INSERT OR IGNORE INTO changes VALUES(?,?,?,?,?,?,?,?,NULL,NULL,?,NULL)", p["id"], p["version"], p["summary"], p["rationale"],
            json.dumps(p["payload"], sort_keys=True), p["hash"], "open", ev["actor"], ts)
+        ex("INSERT OR IGNORE INTO reviews VALUES(?,?,?,?,?,?,?,NULL,NULL,NULL,NULL,'pending',?,NULL)", "R-" + p["id"], "config_change", p["id"], p["summary"], p["rationale"],
+           ev["actor"], ts, json.dumps({"version": p["version"]}))
     elif t == "change.reviewed":
         c = one("SELECT * FROM changes WHERE id=?", p["id"])
         if c is None or c["status"] != "open":
@@ -280,6 +344,8 @@ def apply_event(conn, ev):
                 return _conflict(conn, ev, "approval refused: the version is no longer a candidate")
             ex("UPDATE versions SET payload=?, payload_hash=?, updated=? WHERE id=?", c["payload"], c["payload_hash"], ts, c["version"])
         ex("UPDATE changes SET status=?, reviewer=?, comment=?, decided=? WHERE id=?", status, ev["actor"], p.get("comment", ""), ts, p["id"])
+        ex("UPDATE reviews SET reviewer=?, review_date=?, result=?, reason=?, status='complete', completed=? WHERE id=? AND status='pending'", ev["actor"], ts[:10],
+           "PASS" if status == "approved" else "FAIL", p.get("comment", "") or ("review accepted" if status == "approved" else ""), ts, "R-" + p["id"])
     elif t == "deployment.created":
         ex("INSERT OR IGNORE INTO deployments(id, version, target_kind, target_name, created_by, created, note) VALUES(?,?,?,?,?,?,?)", p["id"], p["version"],
            p["target_kind"], p["target_name"], ev["actor"], ts, p.get("note", ""))
@@ -292,10 +358,15 @@ def apply_event(conn, ev):
            json.dumps(p.get("activity", {})))
     elif t == "robot.test_result":
         r = p["report"]
-        ex("INSERT OR REPLACE INTO test_results VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", p["id"], p["robot"], p.get("session", ""), r.get("test_id", ""), r.get("name", ""),
+        n = one("SELECT COALESCE(MAX(n), 0) + 1 AS n FROM test_results")["n"]                            # T-001, T-002 ... in the order the fleet received them
+        ex("INSERT OR REPLACE INTO test_results VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", p["id"], p["robot"], p.get("session", ""), r.get("test_id", ""), r.get("name", ""),
            r.get("outcome", ""), r.get("started", ""), r.get("duration_s"), (r.get("dut") or {}).get("name", ""), (r.get("dut") or {}).get("serial", ""),
-           json.dumps(r), json.dumps(p.get("monitor", {})), p.get("report_file", ""), ts, json.dumps(p.get("analysis", {})), json.dumps(p.get("files", {})))
+           json.dumps(r), json.dumps(p.get("monitor", {})), p.get("report_file", ""), ts, json.dumps(p.get("analysis", {})), json.dumps(p.get("files", {})), n)
+        if p.get("session"):
+            _session(conn, p["session"], p["robot"], ts)
     elif t == "robot.log":
+        if p.get("session"):
+            _session(conn, p["session"], p["robot"], ts)
         for ln in p.get("lines", []):
             ex("INSERT INTO logs(robot, session, ts, line) VALUES(?,?,?,?)", p["robot"], p.get("session", ""), ts, ln)
     elif t == "alert.acknowledged":

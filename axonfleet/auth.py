@@ -4,7 +4,7 @@ Five levels, lowest to highest:
   view_only     the dashboard, robots, groups and the list of configurations - no parameter values, no audit
   view          everything that can be read: parameter values, diffs, change requests, deployments, the audit trail
   limited_edit  create and edit development versions, request changes to a candidate, deploy development versions to lab robots
-  manager       review and approve changes, promote / release / retire versions, deploy candidates to canary groups and releases anywhere,
+  manager       review and approve changes, promote / release / retire versions, deploy candidates to testing groups and releases anywhere,
                 manage robots and groups
   admin         users, sync, policy, and the override of a two-person rule (always with a recorded reason)
 """

@@ -1,0 +1,722 @@
+{
+ "categories": [
+  "Physical",
+  "Mechanical",
+  "Electrical",
+  "Temperature",
+  "Command",
+  "Encoders / Feedback",
+  "Sensors",
+  "Status"
+ ],
+ "group_order": {
+  "Physical": [
+   "Position",
+   "Velocity",
+   "Acceleration"
+  ],
+  "Mechanical": [
+   "Effort",
+   "Spring",
+   "Load"
+  ],
+  "Electrical": [
+   "Currents",
+   "Voltages",
+   "Power"
+  ],
+  "Temperature": [
+   "Drive",
+   "Motor",
+   "Encoder",
+   "Sensor"
+  ],
+  "Command": [
+   "Position",
+   "Velocity",
+   "Effort",
+   "Gains",
+   "Mode"
+  ],
+  "Encoders / Feedback": [
+   "Absolute encoder",
+   "Quadrature",
+   "Stepper",
+   "Position sensor"
+  ],
+  "Sensors": [
+   "IMU acceleration",
+   "IMU rate",
+   "IMU attitude",
+   "IMU health"
+  ],
+  "Status": [
+   "Faults",
+   "Status words",
+   "Link and timing",
+   "Other"
+  ]
+ },
+ "presets": {
+  "Physical": [
+   "actuator__position__fxp_rad",
+   "cmd:cmd__actuator__position__rad",
+   "actuator__velocity__fxp_radps"
+  ],
+  "Mechanical": [
+   "actuator__effort__fxp_nm",
+   "actuator__effortDes__fxp",
+   "cmd:cmd__actuator__effort__nm"
+  ],
+  "Electrical": [
+   "motor__effort__a__fxp",
+   "vbus_current__a__fxp",
+   "motor__voltage__fxp_v",
+   "slow:bus_voltage__fxp_v"
+  ],
+  "Temperature": [
+   "driver_fet_temp_A_c",
+   "driver_fet_temp_B_c",
+   "driver_fet_temp_C_c",
+   "motor__core_2_temp_c"
+  ],
+  "Faults": [
+   "diag__faults_0__x",
+   "diag__status_0__x",
+   "status_word",
+   "ecat_miss_count"
+  ],
+  "IMU": [
+   "imu__delta_vel_x__mps",
+   "imu__delta_vel_y__mps",
+   "imu__delta_vel_z__mps",
+   "imu__c1_gyro_x__radps__c2_delta_theta_x__deg",
+   "imu__c1_gyro_y__radps__c2_delta_theta_y__deg",
+   "imu__c1_gyro_z__radps__c2_delta_theta_z__deg",
+   "imu__accel_z__mps2"
+  ]
+ },
+ "rules": [
+  {
+   "pattern": "^cmd__actuator__position",
+   "category": "Command",
+   "group": "Position",
+   "label": "Commanded position",
+   "unit_rotary": "rad",
+   "unit_linear": "m",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^cmd__actuator__velocity",
+   "category": "Command",
+   "group": "Velocity",
+   "label": "Commanded velocity",
+   "unit_rotary": "rad/s",
+   "unit_linear": "m/s",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^cmd__actuator__effort",
+   "category": "Command",
+   "group": "Effort",
+   "label": "Commanded effort",
+   "unit_rotary": "N m",
+   "unit_linear": "N",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^cmd__motor__position",
+   "category": "Command",
+   "group": "Position",
+   "label": "Commanded motor angle",
+   "unit_rotary": "rad",
+   "unit_linear": "rad",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^cmd__motor__velocity",
+   "category": "Command",
+   "group": "Velocity",
+   "label": "Commanded motor speed",
+   "unit_rotary": "rad/s",
+   "unit_linear": "rad/s",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^cmd__motor__effort",
+   "category": "Command",
+   "group": "Effort",
+   "label": "Commanded motor current",
+   "unit_rotary": "A",
+   "unit_linear": "A",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^cmd__joint__position",
+   "category": "Command",
+   "group": "Position",
+   "label": "Commanded joint position",
+   "unit_rotary": "rad",
+   "unit_linear": "m",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^cmd__joint__velocity",
+   "category": "Command",
+   "group": "Velocity",
+   "label": "Commanded joint velocity",
+   "unit_rotary": "rad/s",
+   "unit_linear": "m/s",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^cmd__joint__effort",
+   "category": "Command",
+   "group": "Effort",
+   "label": "Commanded joint effort",
+   "unit_rotary": "N m",
+   "unit_linear": "N",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^gain__actuator_impedance_kp",
+   "category": "Command",
+   "group": "Gains",
+   "label": "Stiffness Kp",
+   "unit_rotary": "N m/rad",
+   "unit_linear": "N/m",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^gain__actuator_impedance_kd",
+   "category": "Command",
+   "group": "Gains",
+   "label": "Damping Kd",
+   "unit_rotary": "N m s/rad",
+   "unit_linear": "N s/m",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^gain__",
+   "category": "Command",
+   "group": "Gains",
+   "label": null,
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^control_mode$",
+   "category": "Command",
+   "group": "Mode",
+   "label": "Control mode",
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^control_word$",
+   "category": "Command",
+   "group": "Mode",
+   "label": "Control word",
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^status_word$",
+   "category": "Status",
+   "group": "Status words",
+   "label": "Status word",
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^actuator__position",
+   "category": "Physical",
+   "group": "Position",
+   "label": "Output position",
+   "unit_rotary": "rad",
+   "unit_linear": "m",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^joint__position",
+   "category": "Physical",
+   "group": "Position",
+   "label": "Joint position",
+   "unit_rotary": "rad",
+   "unit_linear": "m",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^motor__position",
+   "category": "Physical",
+   "group": "Position",
+   "label": "Motor angle",
+   "unit_rotary": "rad",
+   "unit_linear": "rad",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^aps__position",
+   "category": "Encoders / Feedback",
+   "group": "Position sensor",
+   "label": "Absolute position sensor",
+   "unit_rotary": "rad",
+   "unit_linear": "m",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^actuator__velocity",
+   "category": "Physical",
+   "group": "Velocity",
+   "label": "Output velocity",
+   "unit_rotary": "rad/s",
+   "unit_linear": "m/s",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^joint__velocity",
+   "category": "Physical",
+   "group": "Velocity",
+   "label": "Joint velocity",
+   "unit_rotary": "rad/s",
+   "unit_linear": "m/s",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^motor__velocity",
+   "category": "Physical",
+   "group": "Velocity",
+   "label": "Motor speed",
+   "unit_rotary": "rad/s",
+   "unit_linear": "rad/s",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^actuator__accel|^motor__accel|^joint__accel",
+   "category": "Physical",
+   "group": "Acceleration",
+   "label": null,
+   "unit_rotary": "rad/s\u00b2",
+   "unit_linear": "m/s\u00b2",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^actuator__effortDes",
+   "category": "Mechanical",
+   "group": "Effort",
+   "label": "Desired effort",
+   "unit_rotary": "N m",
+   "unit_linear": "N",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^actuator__effort",
+   "category": "Mechanical",
+   "group": "Effort",
+   "label": "Output effort",
+   "unit_rotary": "N m",
+   "unit_linear": "N",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^joint__effort",
+   "category": "Mechanical",
+   "group": "Effort",
+   "label": "Joint effort",
+   "unit_rotary": "N m",
+   "unit_linear": "N",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^spring|^actuator__spring",
+   "category": "Mechanical",
+   "group": "Spring",
+   "label": null,
+   "unit_rotary": "N m",
+   "unit_linear": "N",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^load|^force_sensor",
+   "category": "Mechanical",
+   "group": "Load",
+   "label": null,
+   "unit_rotary": "N",
+   "unit_linear": "N",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^motor__effortDes",
+   "category": "Electrical",
+   "group": "Currents",
+   "label": "Desired motor current",
+   "unit_rotary": "A",
+   "unit_linear": "A",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^motor__effort",
+   "category": "Electrical",
+   "group": "Currents",
+   "label": "Motor current (q)",
+   "unit_rotary": "A",
+   "unit_linear": "A",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^motor__phase_current_([ABC])_a",
+   "category": "Electrical",
+   "group": "Currents",
+   "label": "Phase \\1 current",
+   "unit_rotary": "A",
+   "unit_linear": "A",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^vbus_current",
+   "category": "Electrical",
+   "group": "Currents",
+   "label": "Bus current",
+   "unit_rotary": "A",
+   "unit_linear": "A",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^motor__voltage",
+   "category": "Electrical",
+   "group": "Voltages",
+   "label": "Motor voltage",
+   "unit_rotary": "V",
+   "unit_linear": "V",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^bus_voltage",
+   "category": "Electrical",
+   "group": "Voltages",
+   "label": "Bus voltage",
+   "unit_rotary": "V",
+   "unit_linear": "V",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^diag__ref1p5",
+   "category": "Electrical",
+   "group": "Voltages",
+   "label": "1.5 V reference",
+   "unit_rotary": "V",
+   "unit_linear": "V",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^power|^vbus_power",
+   "category": "Electrical",
+   "group": "Power",
+   "label": null,
+   "unit_rotary": "W",
+   "unit_linear": "W",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^driver_fet_temp_([ABC])_c",
+   "category": "Temperature",
+   "group": "Drive",
+   "label": "FET \\1 temperature",
+   "unit_rotary": "C",
+   "unit_linear": "C",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^driver_temp|^board_temp",
+   "category": "Temperature",
+   "group": "Drive",
+   "label": null,
+   "unit_rotary": "C",
+   "unit_linear": "C",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^motor__core_2_temp",
+   "category": "Temperature",
+   "group": "Motor",
+   "label": "Motor core temperature",
+   "unit_rotary": "C",
+   "unit_linear": "C",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^motor__.*temp",
+   "category": "Temperature",
+   "group": "Motor",
+   "label": null,
+   "unit_rotary": "C",
+   "unit_linear": "C",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^A1339_temp",
+   "category": "Temperature",
+   "group": "Encoder",
+   "label": "Encoder temperature",
+   "unit_rotary": "C",
+   "unit_linear": "C",
+   "kinds": "rotary"
+  },
+  {
+   "pattern": "^A1339_angle",
+   "category": "Encoders / Feedback",
+   "group": "Absolute encoder",
+   "label": "Encoder angle (A1339)",
+   "unit_rotary": "deg",
+   "unit_linear": "deg",
+   "kinds": "rotary"
+  },
+  {
+   "pattern": "^A1339_(error|status|warning)$",
+   "category": "Encoders / Feedback",
+   "group": "Absolute encoder",
+   "label": "Encoder \\1 (A1339)",
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "rotary"
+  },
+  {
+   "pattern": "^A1339_field_strength",
+   "category": "Encoders / Feedback",
+   "group": "Absolute encoder",
+   "label": "Encoder field strength",
+   "unit_rotary": "mT",
+   "unit_linear": "mT",
+   "kinds": "rotary"
+  },
+  {
+   "pattern": "^A1339",
+   "category": "Encoders / Feedback",
+   "group": "Absolute encoder",
+   "label": null,
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "rotary"
+  },
+  {
+   "pattern": "^quad_",
+   "category": "Encoders / Feedback",
+   "group": "Quadrature",
+   "label": null,
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^stepper",
+   "category": "Encoders / Feedback",
+   "group": "Stepper",
+   "label": null,
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "linear"
+  },
+  {
+   "pattern": "^imu__delta_vel_([xyz])__mps",
+   "category": "Sensors",
+   "group": "IMU acceleration",
+   "label": "IMU delta velocity \\1",
+   "unit_rotary": "m/s",
+   "unit_linear": "m/s",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^imu__accel_([xyz])__mps2",
+   "category": "Sensors",
+   "group": "IMU acceleration",
+   "label": "IMU acceleration \\1",
+   "unit_rotary": "m/s\u00b2",
+   "unit_linear": "m/s\u00b2",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^imu__delta_time__s",
+   "category": "Sensors",
+   "group": "IMU rate",
+   "label": "IMU delta time",
+   "unit_rotary": "s",
+   "unit_linear": "s",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^imu__c1_gyro_([xyz])__radps__c2_delta_theta_[xyz]__deg$",
+   "category": "Sensors",
+   "group": "IMU rate",
+   "label": "IMU gyro \\1",
+   "unit_rotary": "rad/s",
+   "unit_linear": "rad/s",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^imu__gyro_([xyz])__radps",
+   "category": "Sensors",
+   "group": "IMU rate",
+   "label": "IMU gyro \\1",
+   "unit_rotary": "rad/s",
+   "unit_linear": "rad/s",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^imu__quaternion_([xyzw])__x",
+   "category": "Sensors",
+   "group": "IMU attitude",
+   "label": "IMU quaternion \\1",
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^imu__temperature__c",
+   "category": "Temperature",
+   "group": "Sensor",
+   "label": "IMU temperature",
+   "unit_rotary": "C",
+   "unit_linear": "C",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^imu__status__bits",
+   "category": "Sensors",
+   "group": "IMU health",
+   "label": "IMU status",
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^imu__config_detected",
+   "category": "Sensors",
+   "group": "IMU health",
+   "label": "IMU output configuration",
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^imu__packets_sent",
+   "category": "Sensors",
+   "group": "IMU health",
+   "label": "IMU packets sent",
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^imu__packets_dropped",
+   "category": "Sensors",
+   "group": "IMU health",
+   "label": "IMU packets dropped",
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^imu__rx_errors",
+   "category": "Sensors",
+   "group": "IMU health",
+   "label": "IMU receive errors",
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^imu__timestamp__ns",
+   "category": "Sensors",
+   "group": "IMU health",
+   "label": "IMU timestamp",
+   "unit_rotary": "ns",
+   "unit_linear": "ns",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^diag__status_1__x",
+   "category": "Status",
+   "group": "Status words",
+   "label": "Status flags 1 (IMU)",
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^diag__faults",
+   "category": "Status",
+   "group": "Faults",
+   "label": "Faults",
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^diag__status",
+   "category": "Status",
+   "group": "Status words",
+   "label": "Status flags",
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^ecat_miss_count",
+   "category": "Status",
+   "group": "Link and timing",
+   "label": "EtherCAT misses",
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^loop_dt_ns",
+   "category": "Status",
+   "group": "Link and timing",
+   "label": "Loop period",
+   "unit_rotary": "ns",
+   "unit_linear": "ns",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^packet_counter",
+   "category": "Status",
+   "group": "Link and timing",
+   "label": "Packet counter",
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^timestamp__(s|ns)$",
+   "category": "Status",
+   "group": "Link and timing",
+   "label": "Timestamp (\\1)",
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^uptime_s",
+   "category": "Status",
+   "group": "Link and timing",
+   "label": "Uptime",
+   "unit_rotary": "s",
+   "unit_linear": "s",
+   "kinds": "both"
+  },
+  {
+   "pattern": "^slow_comms__mux",
+   "category": "Status",
+   "group": "Link and timing",
+   "label": "Slow channel mux",
+   "unit_rotary": "",
+   "unit_linear": "",
+   "kinds": "both"
+  }
+ ]
+}

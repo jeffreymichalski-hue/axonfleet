@@ -87,7 +87,7 @@ def test_release_needs_a_canary_a_second_person_and_makes_the_version_read_only(
     raises(Conflict, f.promote, u["max"], vid, "released", "first release")                         # no canary yet
     raises(Conflict, f.deploy, u["mia"], vid, "fleet")                                             # a candidate never goes fleet-wide
     raises(Conflict, f.deploy, u["mia"], vid, "group", "prod")
-    d = f.deploy(u["mia"], vid, "group", "canary", note="canary run")
+    d = f.deploy(u["mia"], vid, "group", "testing", note="testing run")
     raises(Conflict, f.promote, u["max"], vid, "released", "first release")                         # deployed but not yet applied
     key = k["A2"]; a = f.robot_assignment("A2", key)
     f.robot_report("A2", key, a["version"], a["payload_hash"])                                     # the canary robot applies it
@@ -100,7 +100,7 @@ def test_release_needs_a_canary_a_second_person_and_makes_the_version_read_only(
     nv = f.fork_version(u["ed"], vid)                                                              # the way forward
     assert f.version(u["ed"], nv)["state"] == "development" and f.version(u["ed"], nv)["parent"] == vid
     raises(Conflict, f.promote, u["mia"], vid, "candidate")                                         # no way back
-    f.promote(u["max"], vid, "retired", "superseded by v2"); raises(Conflict, f.deploy, u["mia"], vid, "group", "canary")
+    f.promote(u["max"], vid, "retired", "superseded by v2"); raises(Conflict, f.deploy, u["mia"], vid, "group", "testing")
 
 
 def test_the_author_cannot_release_alone_and_only_an_admin_overrides_with_a_reason():
@@ -120,7 +120,7 @@ def test_the_author_cannot_release_alone_and_only_an_admin_overrides_with_a_reas
     f.promote(u["root"], v2, "released", "customer demo", "customer demo on Friday and the second approver is on leave")
     ev = f.audit(u["vic"], kind="version.state_changed")[0]
     assert "two-person override" in ev["payload"]["reason"] and ev["actor"] == "root"
-    f2, u2, k2 = world(); v3 = candidate(f2, u2)                                                 # the canary rule has the same override
+    f2, u2, k2 = world(); v3 = candidate(f2, u2)                                                 # the testing rule has the same override
     raises(Conflict, f2.promote, u2["root"], v3, "released", "no canary", "short")
     f2.promote(u2["root"], v3, "released", "emergency fix", "field robots are down and the canary robot is in repair")
     assert "[override:" in f2.audit(u2["vic"], kind="version.state_changed")[0]["payload"]["reason"]
@@ -132,20 +132,20 @@ def test_the_author_cannot_release_alone_and_only_an_admin_overrides_with_a_reas
 def test_deployment_rules_by_state_group_and_type():
     f, u, k = world()
     f.create_config(u["ed"], "arm_cfg", "arm"); dev = f.create_version(u["ed"], "arm_cfg", PAYLOAD)
-    raises(Conflict, f.deploy, u["ed"], dev, "group", "canary")                                    # development: lab only
+    raises(Conflict, f.deploy, u["ed"], dev, "group", "testing")                                    # development: lab only
     raises(Conflict, f.deploy, u["ed"], dev, "fleet")
     raises(Conflict, f.deploy, u["ed"], dev, "robot", "A3")                                       # A3 is in the production group only
-    d = f.deploy(u["ed"], dev, "group", "lab"); assert [r["robot"] for r in f.deployment(u["vic"], d)["robots"]] == ["A1"]
-    f.deploy(u["ed"], dev, "robot", "A1")                                                          # a robot in the lab group
+    d = f.deploy(u["ed"], dev, "group", "development"); assert [r["robot"] for r in f.deployment(u["vic"], d)["robots"]] == ["A1"]
+    f.deploy(u["ed"], dev, "robot", "A1")                                                          # a robot in the development group
     f.edit_version(u["ed"], dev, PAYLOAD, notes="documented enough to promote"); f.promote(u["mia"], dev, "candidate")
-    raises(Denied, f.deploy, u["ed"], dev, "group", "canary")                                      # editors deploy development versions only
-    f.deploy(u["mia"], dev, "robot", "A2")                                                         # a robot in the canary group
+    raises(Denied, f.deploy, u["ed"], dev, "group", "testing")                                      # editors deploy development versions only
+    f.deploy(u["mia"], dev, "robot", "A2")                                                         # a robot in the testing group
     raises(Conflict, f.deploy, u["mia"], dev, "robot", "W1")                                       # wrong type and in no such group
-    f.deploy(u["mia"], dev, "group", "canary")
+    f.deploy(u["mia"], dev, "group", "testing")
     # a released version goes anywhere, skipping robots of another type
     rel = f.create_version(u["ed"], "arm_cfg", PAYLOAD, notes="a second documented version"); f.promote(u["mia"], rel, "candidate")
-    f.deploy(u["mia"], rel, "group", "canary"); a = f.robot_assignment("A2", k["A2"]); f.robot_report("A2", k["A2"], a["version"], a["payload_hash"])
-    f.promote(u["max"], rel, "released", "released after the canary run")
+    f.deploy(u["mia"], rel, "group", "testing"); a = f.robot_assignment("A2", k["A2"]); f.robot_report("A2", k["A2"], a["version"], a["payload_hash"])
+    f.promote(u["max"], rel, "released", "released after the testing run")
     d = f.deploy(u["mia"], rel, "fleet"); dep = f.deployment(u["vic"], d)
     assert [r["robot"] for r in dep["robots"]] == ["A1", "A2", "A3", "A4"] and "skipped 1 robot(s) of other types" in dep["note"]
     raises(Conflict, f.deploy, u["mia"], rel, "robot", "W1")
@@ -157,7 +157,7 @@ def test_robot_protocol_sync_states_and_drift():
     vid = candidate(f, u)
     raises(Denied, f.robot_assignment, "A2", "wrong key"); raises(Denied, f.robot_assignment, "ZZ", k["A2"])
     assert f.robot_assignment("A2", k["A2"]) is None and f.robots(u["vo"])[1]["sync"] == "unassigned"
-    f.deploy(u["mia"], vid, "group", "canary")
+    f.deploy(u["mia"], vid, "group", "testing")
     st = lambda: {r["id"]: r for r in f.robots(u["vo"])}["A2"]
     assert st()["sync"] == "no_report" and st()["assigned"]["label"] == "arm_cfg v1"
     a = f.robot_assignment("A2", k["A2"]); assert a["payload"] == PAYLOAD and a["state"] == "candidate"
@@ -181,6 +181,31 @@ def test_audit_trail_hides_secrets_and_is_complete():
     types = [e["type"] for e in log]
     assert "user.created" in types and "version.state_changed" in types and "robot.registered" in types
     assert all(e["actor"] for e in log) and f.store.verify_chain() == []
+
+
+def test_groups_can_be_renamed_and_old_kinds_replay_as_new_ones():
+    f, u, k = world()
+    f.store.append("x", "group.created", {"name": "oldlab", "kind": "lab"}); f.store.append("x", "group.created", {"name": "oldcan", "kind": "canary"})
+    f.store.rebuild()
+    assert {g["name"]: g["kind"] for g in f.groups(u["vo"])}["oldlab"] == "development" and {g["name"]: g["kind"] for g in f.groups(u["vo"])}["oldcan"] == "testing"
+    f.create_config(u["ed"], "arm_cfg", "arm"); dev = f.create_version(u["ed"], "arm_cfg", PAYLOAD); d = f.deploy(u["ed"], dev, "group", "development")
+    f.rename_group(u["mia"], "development", "dev-bench")
+    gs = {g["name"]: g for g in f.groups(u["vo"])}
+    assert "development" not in gs and gs["dev-bench"]["members"] == ["A1"] and f.deployments(u["vic"])[0]["target_name"] == "dev-bench"
+    raises(Conflict, f.rename_group, u["mia"], "dev-bench", "testing"); raises(NotFound, f.rename_group, u["mia"], "nope", "x"); raises(Denied, f.rename_group, u["ed"], "dev-bench", "y")
+    f.store.rebuild(); assert "dev-bench" in {g["name"] for g in f.groups(u["vo"])}                             # the rename is an event: it survives a replay
+
+
+def test_groups_can_be_renamed_and_members_follow():
+    f, u, k = world()
+    raises(Denied, f.rename_group, u["ed"], "development", "dev")
+    raises(Conflict, f.rename_group, u["mia"], "development", "testing"); raises(NotFound, f.rename_group, u["mia"], "nope", "x")
+    f.rename_group(u["mia"], "development", "bench")
+    g = {x["name"]: x for x in f.groups(u["vo"])}
+    assert "development" not in g and g["bench"]["kind"] == "development" and g["bench"]["members"] == ["A1"]
+    f.create_config(u["ed"], "arm_cfg", "arm"); dev = f.create_version(u["ed"], "arm_cfg", PAYLOAD)
+    f.deploy(u["ed"], dev, "group", "bench")                                                        # the renamed group still carries its kind's rights
+    f.store.rebuild(); assert "bench" in {x["name"] for x in f.groups(u["vo"])}                     # and the rename survives a replay
 
 
 def test_names_are_validated():

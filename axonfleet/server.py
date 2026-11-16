@@ -72,6 +72,11 @@ class App:
         if method == "POST" and self.read_only:
             raise Denied("this host is read-only: make changes on the fleet host")
         need_login()
+        if parts == ["prefs"]:
+            if method == "POST":
+                for k, v in body.items():
+                    f.set_pref(u, k, v)
+            return f.prefs(u)
         if parts == ["dashboard"]:
             return f.dashboard(u)
         if parts == ["robots"]:
@@ -86,8 +91,12 @@ class App:
         if len(parts) == 3 and parts[0] == "tests" and parts[2] == "file":
             path, text = f.robot_file(u, parts[1], g("which", ""), g("motor"))
             return {"path": path, "text": text}
+        if parts == ["analyses"]:
+            return f.analyses(u, g("robot"), int(g("limit", 300)))
         if parts == ["logs"]:
             return f.logs(u, g("robot"), g("q", ""), g("session"), int(g("limit", 300)), g("before"))
+        if parts == ["logs", "search"]:
+            return f.search_logs(u, g("q", ""), g("robot"))
         if parts == ["sessions"]:
             return f.sessions(u, g("robot"))
         if parts == ["alerts"]:
@@ -98,7 +107,7 @@ class App:
             return {"found": f.scan(u, float(body.get("seconds", 4)))}
         if parts == ["import_robots"] and method == "POST":
             host = self.fleet_url or ("http://%s" % body.get("host", "127.0.0.1:8470"))
-            return {"report": f.import_found(u, host, body.get("ids"), body.get("group", "lab"))}
+            return {"report": f.import_found(u, host, body.get("ids"), body.get("group", "development"))}
         if len(parts) == 2 and parts[0] == "robots" and method == "POST":
             f.update_robot(u, parts[1], **body); return {"ok": True}
         if parts == ["groups"]:
@@ -106,7 +115,13 @@ class App:
                 f.create_group(u, body["name"], body.get("kind", "other"), body.get("description", "")); return {"ok": True}
             return f.groups(u)
         if len(parts) == 3 and parts[0] == "groups" and method == "POST":
-            (f.add_member if parts[2] == "add" else f.remove_member)(u, parts[1], body["robot"]); return {"ok": True}
+            if parts[2] == "rename":
+                f.rename_group(u, parts[1], body["to"]); return {"ok": True}
+            if parts[2] == "update":
+                f.update_group(u, parts[1], body.get("description"), body.get("kind")); return {"ok": True}
+            if parts[2] == "add":
+                rid = f.add_member(u, parts[1], body["robot"]); return {"ok": True, "review": rid}
+            f.remove_member(u, parts[1], body["robot"]); return {"ok": True}
         if parts == ["configs"]:
             if method == "POST":
                 f.create_config(u, body["name"], body["robot_type"], body.get("description", "")); return {"ok": True}
@@ -132,6 +147,21 @@ class App:
                 return {"ok": True, "id": f.request_change(u, vid, body["payload"], body.get("summary", ""), body.get("rationale", ""))}
             if act == "diff":
                 return f.diff(u, vid, g("to", vid))
+        if parts == ["reviews"]:
+            if method == "POST":
+                return {"ok": True, "id": f.request_move(u, body.get("robots") or [], body.get("group", ""), body.get("description", ""))}
+            return f.reviews(u, g("status"))
+        if len(parts) == 2 and parts[0] == "reviews":
+            return f.review(u, parts[1])
+        if len(parts) == 3 and parts[0] == "reviews" and method == "POST":
+            if parts[2] == "complete":
+                f.complete_review(u, parts[1], body.get("title", ""), body.get("description", ""), body.get("result", ""), body.get("reason", ""), bool(body.get("approved")), body.get("review_date")); return {"ok": True}
+            if parts[2] == "delete":
+                f.delete_review(u, parts[1]); return {"ok": True}
+        if parts == ["reviewers"]:
+            return f.reviewers(u)
+        if len(parts) == 2 and parts[0] == "reviewers" and method == "POST":
+            f.set_authority(u, parts[1], body["authority"], body.get("title")); return {"ok": True}
         if parts == ["changes"]:
             return f.changes(u, g("status"))
         if len(parts) == 3 and parts[0] == "changes":
@@ -149,7 +179,7 @@ class App:
             return f.conflicts(u)
         if parts == ["users"]:
             if method == "POST":
-                f.create_user(u, body["username"], body["password"], body["role"]); return {"ok": True}
+                f.create_user(u, body["username"], body["password"], body["role"], body.get("authority"), body.get("title", "")); return {"ok": True}
             return f.users(u)
         if len(parts) == 2 and parts[0] == "users" and method == "POST":
             if "role" in body:

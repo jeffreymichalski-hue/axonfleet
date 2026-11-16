@@ -42,8 +42,8 @@ def test_login_csrf_roles_and_pages():
     assert c.call("POST", "/api/login", {"username": "mia", "password": "no"})[0] == 403
     c.login("mia", PW)
     assert c.call("GET", "/api/dashboard")[1]["robots"] == 5
-    st, r = c.call("POST", "/api/groups", {"name": "g2", "kind": "lab"}, csrf=False); assert st == 403 and "CSRF" in r["error"]
-    assert c.call("POST", "/api/groups", {"name": "g2", "kind": "lab"})[0] == 200
+    st, r = c.call("POST", "/api/groups", {"name": "g2", "kind": "development"}, csrf=False); assert st == 403 and "CSRF" in r["error"]
+    assert c.call("POST", "/api/groups", {"name": "g2", "kind": "development"})[0] == 200
     assert c.call("GET", "/api/users")[0] == 403                                                 # a manager, not an admin
     assert c.call("POST", "/api/configs", {"name": "arm_cfg", "robot_type": "arm"})[0] == 200
     st, r = c.call("POST", "/api/versions", {"config": "arm_cfg", "payload": PAYLOAD, "notes": "server made version"}); vid = r["id"]
@@ -67,7 +67,7 @@ def test_two_hosts_sync_and_the_remote_one_is_read_only():
     r = sync.sync_with(a, ub, "shared-secret"); assert r["pushed"] > 10 and r["pulled"] == 0
     c = Client(ub); c.login("mia", PW)                                                          # the same accounts on the remote host
     assert c.call("GET", "/api/dashboard")[1]["robots"] == 5
-    st, r = c.call("POST", "/api/groups", {"name": "x", "kind": "lab"}); assert st == 403 and "read-only" in r["error"]
+    st, r = c.call("POST", "/api/groups", {"name": "x", "kind": "development"}); assert st == 403 and "read-only" in r["error"]
     assert c.call("GET", "/api/me")[1]["role"] == "view"                                         # a manager is a viewer here
     a.create_config(u["ed"], "arm_cfg", "arm"); vid = a.create_version(u["ed"], "arm_cfg", PAYLOAD, notes="documented for sync")
     assert sync.sync_with(b, ua, "shared-secret")["pulled"] == 2                                 # the remote pulls
@@ -95,6 +95,28 @@ def test_agent_fetches_writes_reports_and_notices_drift():
     f.edit_version(u["ed"], vid, changed(fast=30.0))                                              # a new value from the fleet: the agent applies it over the drift
     assert agent.check_once(url, "A1", k["A1"], path) == "applied arm_cfg v1" and json.load(open(path))["motors"][0]["home"]["fast"] == 30.0
     raises(Exception, agent.check_once, url, "A1", "bad key", path)
+    srv.shutdown()
+
+
+def test_many_threads_read_while_robots_report():
+    f, u, k = world(); srv, url = serve(f)
+    f.create_config(u["ed"], "arm_cfg", "arm"); vid = f.create_version(u["ed"], "arm_cfg", PAYLOAD, notes="threads"); f.deploy(u["ed"], vid, "group", "development")
+    errors = []
+    def reporter():
+        for i in range(60):
+            try:
+                f.robot_report("A1", k["A1"], vid, "h%d" % i, activity={"cycles": i})
+            except Exception as e:
+                errors.append(e)
+    def reader():
+        c = Client(url); c.login("vic", PW)
+        for i in range(60):
+            st, r = c.call("GET", "/api/dashboard")
+            if st != 200:
+                errors.append(r)
+    ts = [threading.Thread(target=reporter) for _ in range(3)] + [threading.Thread(target=reader) for _ in range(3)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    assert errors == [], errors[:3]                                                                 # one connection, many threads: every read and write takes the lock
     srv.shutdown()
 
 

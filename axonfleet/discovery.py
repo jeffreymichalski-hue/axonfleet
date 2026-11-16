@@ -2,7 +2,7 @@
 
 AxonDrive broadcasts a UDP beacon (fleetlink.py: id, type, configuration, hash, endpoint port). scan() listens for a few seconds and returns
 what it heard. import_robots() registers the unknown ones, pulls each one's configuration as a development version, puts the robot in a
-group (lab by default), hands the robot its key through its endpoint, and remembers the endpoint so a deployment can be pushed to it.
+group (development by default), hands the robot its key through its endpoint, and remembers the endpoint so a deployment can be pushed to it.
 """
 import json
 import socket
@@ -59,7 +59,7 @@ def mark_known(fleet, found):
     return out
 
 
-def import_robots(fleet, actor, found, fleet_url, group="lab", ids=None):
+def import_robots(fleet, actor, found, fleet_url, group="development", ids=None):
     """Import the robots in `found` (all unknown ones, or only `ids`). Returns a report per robot."""
     report = []
     for rid, b in sorted(found.items()):
@@ -87,7 +87,7 @@ def import_robots(fleet, actor, found, fleet_url, group="lab", ids=None):
                                        simulator=bool(b.get("simulator")))
             if group:
                 if not fleet.store.one("SELECT 1 FROM groups WHERE name=?", (group,)):
-                    fleet.create_group(actor, group, "lab" if group == "lab" else "other", "made by import")
+                    fleet.create_group(actor, group, "development" if group == "development" else "other", "made by import")
                 fleet.add_member(actor, group, rid)
             cfg = _call(b["endpoint"], "/axondrive/config")
             name = cfg.get("name") or "%s_config" % rid

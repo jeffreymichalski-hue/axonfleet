@@ -71,19 +71,33 @@ class SimRobot:
 
     def run_test(self, outcome):
         """A simulated test run: a report with steps and a 50 Hz recording with a sine, sent to the fleet like AxonDrive does."""
-        self.last_test, self.last_result = "t_R001", outcome
-        self.log("test t_R001 started"); self.log("test t_R001 %s, report written" % outcome)
+        tid, tname, tdesc = random.choice([("t_R001", "RCM fixture: three sines together, 30 s", "RCM shaker test with the 12 kg fixture: three sines together 30 s, park forward, hold."),
+                                           ("tR_R001", "RCM fixture: rotary sine, 30 s", "Arm with the 12 kg RCM fixture: rotary find center, +/-10 deg 8 s sine for 30 s, hold."),
+                                           ("tL_R001", "RCM fixture: coupled linear sine, 30 s", "Arm with the 12 kg RCM fixture: coupled Find Home, 30 s coupled sine, hold.")])
+        self.last_test, self.last_result = tid, outcome
+        self.log("test %s started" % tid); self.log("test %s %s, report written" % (tid, outcome))
         steps = [("system (arm_rcm.json)", "pass", "3 motors running"), ("enable (node 1)", "pass", "enabled, holding"), ("find_center (node 1)", "pass", "stops -34.5 / +34.5 mm"),
                  ("coupled move mL_R002", "pass" if outcome == "PASS" else "fail", "sine ran 30 s, worst tracking error %.2f mm" % (2.9 if outcome == "PASS" else 7.4) + ("" if outcome == "PASS" else " > 5.0 mm allowed")),
                  ("hold (node 1)", "pass", "holding at -27.5 mm")]
-        rep = {"test_id": "t_R001", "name": "RCM fixture: three sines together, 30 s", "type": "parallel", "outcome": outcome, "started": time.strftime("%Y-%m-%d %H:%M:%S"),
+        rep = {"test_id": tid, "name": tname, "description": tdesc, "version": "1.0", "type": "parallel", "outcome": outcome, "started": time.strftime("%Y-%m-%d %H:%M:%S"),
                "duration_s": 48.2, "dut": {"name": "RCM 001", "part_number": "RCM-001", "serial": "S/N %s" % self.id},
                "steps": [{"index": i, "label": l, "status": st, "detail": d, "t_start_s": i * 9.0, "t_end_s": i * 9.0 + 8.5} for i, (l, st, d) in enumerate(steps)]}
-        rows = ["t_s,motor__position__m,motor__velocity__mps,motor__effort__a__fxp"]
+        rows = ["t_s,actuator__position__fxp_rad,cmd:cmd__actuator__position__rad,actuator__velocity__fxp_radps,actuator__effort__fxp_nm,motor__effort__a__fxp,motor__voltage__fxp_v,driver_fet_temp_A_c"]
+        vals = {k: [] for k in rows[0].split(",")[1:]}
         for i in range(0, 2400):
-            t = i / 50.0; amp = 0.0275 if outcome == "PASS" else 0.0275 * (1 + 0.1 * math.sin(t * 7))
-            rows.append("%.4f,%.6g,%.6g,%.6g" % (t, amp * math.sin(2 * math.pi * t / 4), amp * 2 * math.pi / 4 * math.cos(2 * math.pi * t / 4), 2.0 + 1.5 * abs(math.sin(2 * math.pi * t / 4))))
-        self.pending_test = {"report": rep, "monitor": {"ML_001": "\n".join(rows)}}
+            t = i / 50.0; amp = 0.0275; err = 0.001 if outcome == "PASS" else 0.0074 * math.sin(t * 7)
+            cmd = amp * math.sin(2 * math.pi * t / 4); pos = cmd + err; vel = amp * 2 * math.pi / 4 * math.cos(2 * math.pi * t / 4)
+            eff = 12.0 * cmd / amp; cur = 2.0 + 1.5 * abs(math.sin(2 * math.pi * t / 4)); volt = 47.5 + 0.2 * math.sin(t); temp = 38.0 + t * 0.02
+            for k, v in zip(vals, (pos, cmd, vel, eff, cur, volt, temp)):
+                vals[k].append(v)
+            rows.append("%.4f," % t + ",".join("%.6g" % vals[k][-1] for k in vals))
+        try:
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "axondrive"))
+            from src import analysis as AN
+            an = {"ML_001": AN.analyze([i / 50.0 for i in range(2400)], vals, "linear")}
+        except Exception:
+            an = {}
+        self.pending_test = {"report": rep, "monitor": {"ML_001": "\n".join(rows)}, "analysis": an}
 
     def report(self):
         if not self.fleet.get("key"):
@@ -99,7 +113,7 @@ class SimRobot:
         req = urllib.request.Request(self.fleet["fleet_url"].rstrip("/") + "/api/robot/report", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
         urllib.request.urlopen(req, timeout=5).read()
         if self.pending_test:
-            tb = dict(self.pending_test, robot=self.id, key=self.fleet["key"], session=self.session, report_file="t_R001_%s.csv" % time.strftime("%Y%m%d_%H%M%S")); self.pending_test = None
+            tb = dict(self.pending_test, robot=self.id, key=self.fleet["key"], session=self.session, report_file="%s_%s.csv" % (self.pending_test["report"]["test_id"], time.strftime("%Y%m%d_%H%M%S")), files={}); self.pending_test = None
             req = urllib.request.Request(self.fleet["fleet_url"].rstrip("/") + "/api/robot/test_result", data=json.dumps(tb).encode(), headers={"Content-Type": "application/json"}, method="POST")
             urllib.request.urlopen(req, timeout=20).read()
 

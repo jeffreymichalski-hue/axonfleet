@@ -105,9 +105,36 @@ def test_the_chain_check_finds_an_edit_made_straight_in_the_database():
     assert f.store.verify_chain() == []
     f.store.conn.execute("UPDATE events SET actor='mallory' WHERE id='nodeA:4'")
     assert any("nodeA:4" in p for p in f.store.verify_chain())
-    g = Fleet(path)                                                                               # reopened: same node, same history
+    f.store.conn.execute("DROP TABLE logs")                                                       # a database from an older version lacks a table
+    g = Fleet(path)                                                                               # reopened: same node, same history, projection replayed
+    assert g.store.one("SELECT COUNT(*) AS n FROM logs")["n"] == 0
+    g.store.set_meta("projection_version", "0.0.0"); g.store.conn.execute("UPDATE groups SET kind='lab' WHERE name='development'")
+    h = Fleet(path)                                                                               # opened by a newer version: replayed, so old kind names are mapped
+    assert h.store.one("SELECT kind FROM groups WHERE name='development'")["kind"] == "development"
     assert g.node_id == "nodeA" and len(g.robots(u["vo"])) == 5
     raises(ValueError, Fleet, path, "someone-else")
+
+
+
+def test_many_threads_read_and_write_one_store_at_once():
+    import threading
+    f, u, k = world()
+    errors = []
+    def reader():
+        try:
+            for _ in range(150):
+                f.dashboard(u["vo"]); f.robots(u["vo"])
+        except Exception as e:
+            errors.append(e)
+    def writer():
+        try:
+            for i in range(150):
+                f.robot_report("A1", k["A1"], None, "h%d" % i, [], "ok", {"cycles": i})
+        except Exception as e:
+            errors.append(e)
+    ts = [threading.Thread(target=reader) for _ in range(4)] + [threading.Thread(target=writer) for _ in range(2)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    assert errors == [], errors[:3]
 
 
 if __name__ == "__main__":

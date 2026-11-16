@@ -1,4 +1,4 @@
-# AxonFleet 0.4
+# AxonFleet 0.5
 
 Versioned, reviewed robot configurations for a fleet, with discovery, live monitoring and alerts. Standard-library Python 3.10+ and SQLite; one plain-JavaScript page (Chrome, Edge, Safari). See `documentation/AxonFleet_Architecture.pdf`, section 7 for the demo.
 

@@ -1,10 +1,10 @@
 # AxonFleet Architecture
 
-*Versioned, reviewed robot configurations for a fleet of Apptronik robots. Prototype 0.4.0, November 2026. Jeff Michalski (Mich), jeffreymichalski@apptronik.com.*
+*Versioned, reviewed robot configurations for a fleet of Apptronik robots. Prototype 0.8.0, November 2026. Jeff Michalski (Mich), jeffreymichalski@apptronik.com.*
 
 ## 1. What It Is For
 
-AxonDrive configures one robot at a time: its parameters (Kp, Kd, feed-forward, limits, home, the motor and sensor setup) are saved in a system configuration file. AxonFleet keeps those configurations for a **fleet**: every version is kept, every change is recorded with who, when and why, a configuration moves through **development**, **candidate release** and **released** with the rules each state demands, and a version is pushed to the whole fleet, to a group (a canary group that tries candidates first) or to one robot. A local Python application and a web application track each other, so the fleet is visible from a remote location.
+AxonDrive configures one robot at a time: its parameters (Kp, Kd, feed-forward, limits, home, the motor and sensor setup) are saved in a system configuration file. AxonFleet keeps those configurations for a **fleet**: every version is kept, every change is recorded with who, when and why, a configuration moves through **development**, **candidate release** and **released** with the rules each state demands, and a version is pushed to the whole fleet, to a group (a testing group that tries candidates first) or to one robot. A local Python application and a web application track each other, so the fleet is visible from a remote location.
 
 Everything is standard-library Python 3.10+ with SQLite: nothing to install on the Ubuntu 24.04 workstation, on the macOS web host, on a Linux or Windows host, or on a robot. The web page is one file of plain JavaScript and runs in Chrome, Edge and Safari.
 
@@ -14,12 +14,12 @@ Everything is standard-library Python 3.10+ with SQLite: nothing to install on t
 
 | State | Who changes it | How | Documentation and review | Deployable to |
 |---|---|---|---|---|
-| development | limited edit and above | edited directly | available (notes), optional | lab groups and lab-tagged robots |
-| candidate | through a **change request** only | request (summary + rationale + proposed values) → review → approve or reject | required: a request is documented, and reviewed by someone other than its author | canary and lab groups and robots |
+| development | limited edit and above | edited directly | available (notes), optional | development groups and robots in a development group |
+| candidate | through a **change request** only | request (summary + rationale + proposed values) → review → approve or reject | required: a request is documented, and reviewed by someone other than its author | canary and development groups and robots |
 | released | nobody | read-only for good; **fork** a new development version to go on | - | fleet, any group, any robot |
 | retired | nobody | read-only | - | nothing |
 
-Transitions: development → candidate (a manager; the version must carry notes), candidate → released (a manager who is not the author, with release notes, no open change requests, and after a completed canary deployment), candidate → development (back for more work, with a reason), released → retired (with a reason). The two-person rule and the canary rule can be overridden only by an administrator, only with a written reason, and the override is recorded in the audit trail next to the release.
+Transitions: development → candidate (a manager; the version must carry notes), candidate → released (a manager who is not the author, with release notes, no open change requests, and after a completed testing deployment), candidate → development (back for more work, with a reason), released → retired (with a reason). The two-person rule and the testing rule can be overridden only by an administrator, only with a written reason, and the override is recorded in the audit trail next to the release.
 
 ### 2.2 Roles
 
@@ -27,15 +27,19 @@ Transitions: development → candidate (a manager; the version must carry notes)
 |---|---|---|
 | view only | dashboard, robots, groups, the *list* of versions | nothing |
 | view | plus parameter values, diffs, change requests, deployments, the audit trail | nothing |
-| limited edit | the same | create and edit development versions, fork, request changes to candidates, deploy development versions to lab robots |
-| manager | the same | review and approve, promote, release, retire, deploy candidates to canary groups and released versions anywhere, manage robots and groups |
+| limited edit | the same | create and edit development versions, fork, request changes to candidates, deploy development versions to robots in a development group |
+| manager | the same | review and approve, promote, release, retire, deploy candidates to testing groups and released versions anywhere, manage robots and groups |
 | admin | the same | users, sync, policy, overrides |
 
 Permissions are a fixed table (`auth.py`); a higher level has everything a lower one has. The remote web host runs **read-only**: every user is a viewer there whatever their role, so a stolen remote session cannot change the fleet.
 
 ### 2.3 Fleet, groups and robots
 
-A robot has an id and a type (`torso_arm`, `wheelbase`, ...). A group is `lab`, `canary`, `production` or `other`, and **groups alone decide where a version may go**: a development version to lab groups or to a robot in a lab group, a candidate to canary and lab groups, a released version anywhere. A deployment names a version and a target (fleet, group or robot); robots whose type does not match the configuration's robot type are skipped and the skip is noted. The newest deployment that includes a robot is its **assignment**.
+A robot has an id and a type (`torso_arm`, `wheelbase`, ...). A group is `development`, `testing`, `production` or `other`, and **groups alone decide where a version may go**: a development version to development groups or to a robot in a development group, a candidate to canary and development groups, a released version anywhere. A deployment names a version and a target (fleet, group or robot); robots whose type does not match the configuration's robot type are skipped and the skip is noted. The newest deployment that includes a robot is its **assignment**.
+
+### 2.3a Robot groups and reviews
+
+A robot belongs to one group. The group kinds form a ladder, development → testing → production: a step up opens a **review** and waits for it, a step back applies at once, and development → production directly is refused. Reviews are one record for two things: moving one or several robots into a testing or production group, and accepting an AxonDrive configuration change on a candidate; every review form states its subject (the robots and the groups, or the version and the diff) at the top. A review has an id, kind, subject, title, description, requester, creation time, and once complete the reviewer, review date, result (PASS or FAIL), and reason ("review accepted" is filled in for PASS; FAIL needs a written reason). It completes only when the reviewer fills every field and ticks "approved"; otherwise it stays pending, and the page says what is missing. Reviewers carry an **authority** 1–4 (view only; view and change; view and design approve; view and release approve): development → testing and configuration changes need 3, testing → production needs 4, and nobody completes a review they requested, except an administrator, who may review anything including their own requests so the application can be tested quickly. The Review page lists pending and past reviews (each opens as a form in its own window) and lets a manager delete one; reviewers, their titles and authority are managed on the Users page by an admin, which the Review page links to. The dashboard counts reviews passed, rejected and pending.
 
 ### 2.4 Registration by discovery
 
@@ -50,6 +54,10 @@ Every 5 s an imported AxonDrive reports what it is doing: connected, motors, cyc
 When a test ends on an imported AxonDrive, its report (steps, verdicts, DUT, duration) and the Monitor's recording of every motor over the test (decimated to 50 Hz) are sent to the fleet, which keeps them in a **test repository** indexed per robot, newest first: the **Tests** page lists them, opens one to its steps, and plots the recorded signals in the browser (pick the motor and the signals). The dashboard shows a test running live and its last verdict, which links to the robot's history. Every **Status Log** line of every session is sent too, and the **Logs** page shows them newest first, filtered by robot or session and searched by words. Both arrive as events, so the read-only Mac host has them after a sync.
 
 The recording is the whole test: from AxonDrive 0.8.24 a session recorder writes every motor's 400 Hz history to `reports/<test>_monitor_<motor>.csv` from the moment a test starts to the moment it ends, and `analysis.py` turns it into `<test>_analysis.json` (per-signal min, max, mean, RMS, standard deviation, peak to peak, and the tracking error of position, velocity and effort against their commands). The result sent to the fleet carries the analysis, a 50 Hz copy of each recording, and the paths of the files. **When AxonFleet runs on the same machine as AxonDrive** (the bench on AL-0427: `~/repos/axondrive` beside `~/repos/axonfleet`), the Tests page opens the report text, the full recordings and the analysis file straight from AxonDrive's `reports/` folder, read only, never outside the folder the robot named; on the remote host the same page shows the analysis tables and the 50 Hz copy, which synced as part of the result.
+
+Every test, session log and recording has a short unique id: `T-001` (the first test result the fleet received), `L-001` (the first session heard of), `A-001-ML_001` (one motor's recording and analysis of test 1); numbers come from the order of events, so every node agrees on them. The **Logs**, **Tests** and **Analysis** pages list them newest first with the id, the start and end stamps, and refresh themselves; clicking a line opens the item in its own browser window, laid out like AxonDrive's own screens: the test as the result screen (colored verdict banner, DUT line, the Progress table), the session as the Status Log (monospace, filterable, copyable), the recording as the Monitor (stacked signal bands with a signal picker by category and group, then the statistics).
+
+**Signal names and groups are one catalog for both programs.** AxonDrive's `src/signals.py` names every telemetry and command field in plain words with its unit for the drive kind (rotary or linear) and files it under Physical (position, velocity, acceleration), Mechanical (effort, spring, load), Electrical (currents, voltages, power), Temperature (drive, motor, encoder), Command (position, velocity, effort, gains, mode), Encoders / Feedback (absolute encoder, quadrature, stepper, position sensor) and Status (faults, status words, link and timing). `tools/export_signal_rules.py` writes the same rules to AxonFleet's `web/signal_rules.json`, which the page's `signals.js` applies, so the Monitor in AxonDrive and the Monitor view in AxonFleet show the same names in the same groups. Both have a "raw field names" switch for developers. The fleet's plot zooms at the cursor with the wheel (or + / -), pans by dragging or shift+wheel, and Fit shows the whole recording.
 
 ### 2.7 Readable configurations
 
@@ -149,9 +157,9 @@ python -m axonfleet serve --open                      # the fleet host (sign in 
 python demo/sim_robots.py --count 4                   # four simulated torso arms announcing on the LAN
 python run_axondrive.py --sim                         # (in ~/repos/axondrive) the real bench, announcing as sim-<hostname>
 ```
-1. **Registration**: Robots, Scan, Import new robots into `lab`; the robots appear with their configurations as development versions.
+1. **Registration**: Robots, Scan, Import new robots into `development`; the robots appear with their configurations as development versions.
 2. **Live monitoring**: Dashboard, live table updating every 5 s: cycles, enabled drives, E-STOP, link, tests.
-3. **Remote configuration management**: open `arm_rcm v4` (candidate), review the open change request (sign in as marco), approve it, deploy to the canary group; the simulated robots receive it and turn `in sync`. Sign in on the Mac's read-only host to show the same pages with nothing editable.
+3. **Remote configuration management**: open `arm_rcm v4` (candidate), review the open change request (sign in as marco), approve it, deploy to the testing group; the simulated robots receive it and turn `in sync`. Sign in on the Mac's read-only host to show the same pages with nothing editable.
 4. **Security and roles**: sign in as vlad (view only: no parameter values), vera (view), ed (edits a development version, cannot release), maria (cannot release her own version; marco can); the Audit page shows every action with who and when; the sync page shows the event chain verifying.
 5. **Warnings and alerts**: the simulated robots press E-STOP, lose the link, fail a test and edit their own files at random: the dashboard's alert cards and the list react within 5 s; acknowledge one and it moves down with the acknowledger's name.
 6. **Tests, analysis and logs**: run `t_R001` on the bench; Tests lists it within seconds with its verdict, opens to the steps, the analysis per motor (tracking error, statistics by group), the files on this machine and the three motors' recorded signals with plain names; the simulated robots add passed and failed runs of their own. Logs shows the bench's Status Log, searchable (try "enable" or "analysis").

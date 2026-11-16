@@ -7,7 +7,7 @@ PW = "correct horse"
 
 
 def world(path=":memory:", node_id=None):
-    """A fleet with one user of each level, a lab and a canary group and a production group, and robots of two types."""
+    """A fleet with one user of each level, a lab and a testing group and a production group, and robots of two types."""
     f = Fleet(path, node_id)
     root = f.bootstrap_admin("root", PW)
     for name, role in (("mia", "manager"), ("max", "manager"), ("ed", "limited_edit"), ("vic", "view"), ("vo", "view_only")):
@@ -16,8 +16,8 @@ def world(path=":memory:", node_id=None):
     keys = {}
     for rid, rtype in (("A1", "arm"), ("A2", "arm"), ("A3", "arm"), ("A4", "arm"), ("W1", "wheelbase")):
         keys[rid] = f.register_robot(u["mia"], rid, rtype)
-    f.create_group(u["mia"], "lab", "lab"); f.create_group(u["mia"], "canary", "canary"); f.create_group(u["mia"], "prod", "production")
-    for g, rs in (("lab", ["A1"]), ("canary", ["A2"]), ("prod", ["A3", "A4", "W1"])):
+    f.create_group(u["mia"], "development", "development"); f.create_group(u["mia"], "testing", "testing"); f.create_group(u["mia"], "prod", "production")
+    for g, rs in (("development", ["A1"]), ("testing", ["A2"]), ("prod", ["A3", "A4", "W1"])):
         for r in rs:
             f.add_member(u["mia"], g, r)
     return f, u, keys

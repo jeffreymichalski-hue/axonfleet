@@ -25,23 +25,27 @@ def main():
     root = f.bootstrap_admin("admin", "admin")                            # the demo's first login: admin / admin
     for n, r in (("maria", "manager"), ("marco", "manager"), ("ed", "limited_edit"), ("vera", "view"), ("vlad", "view_only")):
         f.create_user(root, n, PW, r)
+    for n, t, a in (("rita", "Test technician", 1), ("ravi", "Test engineer", 2), ("rosa", "Design reviewer", 3), ("ruben", "Release manager", 4)):
+        f.create_user(root, n, PW, {1: "view", 2: "limited_edit", 3: "manager", 4: "manager"}[a], authority=a, title=t)        # the reviewer group
+    f.set_authority(root, "maria", 3, "Engineering manager"); f.set_authority(root, "marco", 4, "Program manager")
     u = {n: f.login(n, PW) for n in ("maria", "marco", "ed")}; u["admin"] = root
-    for g, k in (("lab", "lab"), ("canary", "canary"), ("production", "production")):
-        f.create_group(u["maria"], g, k, "%s robots" % k)
+    for g, k, d in (("development", "development", "lab development robots"), ("testing", "testing", "canary test robots"), ("production", "production", "robot park production robots")):
+        f.create_group(u["maria"], g, k, d)
     f.create_config(u["ed"], "arm_rcm", "torso_arm", "torso arm with the 12 kg RCM fixture")
     vids = {}
     for p in sorted(glob.glob(os.path.join(HERE, "configs", "*.json"))):
         payload, rtype, stem = axondrive_io.load_file(p)
         vids[stem] = f.create_version(u["ed"], "arm_rcm", payload, notes=json.load(open(p)).get("description", stem))
     f.promote(u["maria"], vids["torso_arm_baseline"], "candidate")
-    f.set_policy(root, False)                                          # no canary robot exists yet: released by policy for the demo
+    f.set_policy(root, False)                                          # no testing robot exists yet: released by policy for the demo
     f.promote(u["marco"], vids["torso_arm_baseline"], "released", "baseline released for the demo fleet")
     f.set_policy(root, True)
     f.promote(u["maria"], vids["torso_arm_stiff"], "candidate")
     stiff = f.version(u["ed"], vids["torso_arm_stiff"])["payload"]
     stiff["system"]["motors"][2]["home"]["ff"] = 10.0
     f.request_change(u["ed"], vids["torso_arm_stiff"], stiff, "rotary feed-forward 10 N", "the rotary joint sags with the stiffer linear gains; measured on A2-101")
-    print("seeded %s\nsign in as admin / admin; the others use password %s: maria and marco (managers), ed (limited edit), vera (view), vlad (view only)" % (a.db, PW))
+    print("seeded %s\nsign in as admin / admin; the others use password %s: maria (manager, authority 3) and marco (manager, authority 4), ed (limited edit),\n"
+          "vera (view), vlad (view only); reviewers rita (1), ravi (2), rosa (3), ruben (4)" % (a.db, PW))
     print("versions:", ", ".join("%s v%d %s" % (v["config"], v["number"], v["state"]) for v in f.versions(root)))
     return 0
 

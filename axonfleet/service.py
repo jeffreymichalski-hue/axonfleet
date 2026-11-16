@@ -4,7 +4,7 @@ all call this and nothing else, so the rules are the same wherever a request com
 Lifecycle of a configuration version
   development   edited freely by limited_edit and above; documentation and review are available but optional
   candidate     changed only through a change request: documented (summary + rationale), reviewed and approved by a manager who is not
-                its author; deployable to canary and lab groups only
+                its author; deployable to testing and development groups only
   released      read-only for good; to change it, fork a new development version; deployable anywhere
   retired       read-only, not deployable
 """
@@ -19,7 +19,8 @@ from .db import Store, TRANSITIONS, short_id
 from .diffing import diff as _diff, payload_hash
 
 User = namedtuple("User", "username role")
-GROUP_KINDS = ("lab", "canary", "production", "other")
+GROUP_KINDS = ("development", "testing", "production", "other")
+KIND_ALIASES = {"lab": "development", "canary": "testing"}
 MAX_PAYLOAD = 2_000_000
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,47}$")
 
@@ -130,7 +131,7 @@ class Fleet:
     def warnings_for_admin(self):
         return ["the administrator still signs in as admin / admin: change it on the Users page"] if self.default_login_in_use() else []
 
-    def create_user(self, actor, username, password, role):
+    def create_user(self, actor, username, password, role, authority=None, title=""):
         self._need(actor, "users.manage")
         self._name(username, "a user name")
         if role not in auth.ROLES:
@@ -141,7 +142,10 @@ class Fleet:
         if self.store.one("SELECT 1 FROM users WHERE username=?", (username,)):
             raise Conflict("user %s exists" % username)
         salt, h = auth.hash_password(password)
-        self._emit(actor, "user.created", {"username": username, "salt": salt, "pw_hash": h, "role": role})
+        ev = {"username": username, "salt": salt, "pw_hash": h, "role": role, "title": title}
+        if authority is not None:
+            ev["authority"] = int(authority)
+        self._emit(actor, "user.created", ev)
 
     def set_role(self, actor, username, role):
         self._need(actor, "users.manage")
@@ -199,19 +203,185 @@ class Fleet:
     def create_group(self, actor, name, kind="other", description=""):
         self._need(actor, "groups.manage")
         self._name(name, "a group name")
+        kind = KIND_ALIASES.get(kind, kind)
         if kind not in GROUP_KINDS:
             raise FleetError("a group is one of: %s" % ", ".join(GROUP_KINDS))
         if self.store.one("SELECT 1 FROM groups WHERE name=?", (name,)):
             raise Conflict("group %s exists" % name)
         self._emit(actor, "group.created", {"name": name, "kind": kind, "description": description})
 
-    def add_member(self, actor, group, robot):
+    def update_group(self, actor, name, description=None, kind=None):
         self._need(actor, "groups.manage")
-        if not self.store.one("SELECT 1 FROM groups WHERE name=?", (group,)):
+        if not self.store.one("SELECT 1 FROM groups WHERE name=?", (name,)):
+            raise NotFound("no group %s" % name)
+        p = {"name": name}
+        if description is not None:
+            p["description"] = str(description)[:200]
+        if kind is not None:
+            kind = KIND_ALIASES.get(kind, kind)
+            if kind not in GROUP_KINDS:
+                raise FleetError("a group is one of: %s" % ", ".join(GROUP_KINDS))
+            p["kind"] = kind
+        self._emit(actor, "group.updated", p)
+
+    def rename_group(self, actor, old, new):
+        self._need(actor, "groups.manage")
+        self._name(new, "a group name")
+        if not self.store.one("SELECT 1 FROM groups WHERE name=?", (old,)):
+            raise NotFound("no group %s" % old)
+        if self.store.one("SELECT 1 FROM groups WHERE name=?", (new,)):
+            raise Conflict("group %s exists" % new)
+        self._emit(actor, "group.renamed", {"from": old, "to": new})
+
+    LADDER = ("development", "testing", "production")
+    AUTHORITY = {1: "view only", 2: "view, change", 3: "view, design approve", 4: "view, release approve"}
+
+    def add_member(self, actor, group, robot, title="", description=""):
+        """Put a robot in a group (it leaves its current one). A forward step on the ladder development -> testing -> production opens a
+        review and waits for it; a step back applies at once; development -> production directly is refused. Returns a review id or None."""
+        self._need(actor, "groups.manage")
+        g = self.store.one("SELECT * FROM groups WHERE name=?", (group,))
+        if g is None:
             raise NotFound("no group %s" % group)
         if not self.store.one("SELECT 1 FROM robots WHERE id=?", (robot,)):
             raise NotFound("no robot %s" % robot)
+        cur = self.store.one("SELECT g.name, g.kind FROM groups g JOIN group_members m ON m.grp=g.name WHERE m.robot=?", (robot,))
+        if cur and cur["name"] == group:
+            return None
+        frm, to = (cur["kind"] if cur else None), g["kind"]
+        if frm in self.LADDER and to in self.LADDER and self.LADDER.index(to) > self.LADDER.index(frm):
+            if self.LADDER.index(to) - self.LADDER.index(frm) > 1:
+                raise Conflict("%s cannot go from %s straight to %s: it goes through testing first" % (robot, frm, to))
+            if self.store.one("SELECT 1 FROM reviews WHERE kind='robot_move' AND subject=? AND status='pending'", (robot,)):
+                raise Conflict("%s already has a move waiting for review" % robot)
+            rid = short_id("R")
+            self._emit(actor, "review.created", {"id": rid, "kind": "robot_move", "subject": robot, "title": title or "Move %s to %s (%s)" % (robot, group, to),
+                                                 "description": description or "Requested from the Groups page; robot currently in %s (%s)." % (cur["name"], frm),
+                                                 "data": {"robot": robot, "from": cur["name"], "from_kind": frm, "to": group, "to_kind": to}})
+            return rid
         self._emit(actor, "group.member_added", {"group": group, "robot": robot})
+        return None
+
+    # ------------------------------------------------------------------ reviews
+    def reviews(self, actor, status=None):
+        self._need(actor, "changes.view")
+        rows = self.store.q("SELECT * FROM reviews" + (" WHERE status=?" if status else "") + " ORDER BY created DESC", (status,) if status else ())
+        for r in rows:
+            r["data"] = json.loads(r["data"] or "{}")
+            r["needs"] = self._review_authority(r)
+        return rows
+
+    def review(self, actor, rid):
+        self._need(actor, "changes.view")
+        r = self.store.one("SELECT * FROM reviews WHERE id=?", (rid,))
+        if r is None:
+            raise NotFound("no review %s" % rid)
+        r["data"] = json.loads(r["data"] or "{}"); r["needs"] = self._review_authority(r)
+        if r["kind"] == "config_change":
+            c = self.store.one("SELECT * FROM changes WHERE id=?", (r["subject"],))
+            if c:
+                v = self._version_row(c["version"]); r["change"] = {"version_label": "%s v%d" % (v["config"], v["number"]), "state": v["state"],
+                                                                     "diff": _diff(json.loads(v["payload"]), json.loads(c["payload"]))}
+        return r
+
+    @staticmethod
+    def _review_authority(r):
+        d = r["data"] if isinstance(r["data"], dict) else json.loads(r["data"] or "{}")
+        if r["kind"] == "robot_move":
+            return 4 if d.get("to_kind") == "production" else 3
+        return 3
+
+    def request_move(self, actor, robots, group, description=""):
+        """One review for moving one or several robots into a group up the ladder (testing or production). Robots that would only step
+        back or sideways are refused here: those moves are made on the Groups page and apply at once."""
+        self._need(actor, "groups.manage")
+        g = self.store.one("SELECT * FROM groups WHERE name=?", (group,))
+        if g is None:
+            raise NotFound("no group %s" % group)
+        if g["kind"] not in ("testing", "production"):
+            raise FleetError("a review moves robots into a testing or production group; %s is a %s group" % (group, g["kind"]))
+        robots = [r for r in (robots or []) if r]
+        if not robots:
+            raise FleetError("choose at least one robot")
+        froms = {}
+        for rb in robots:
+            if not self.store.one("SELECT 1 FROM robots WHERE id=?", (rb,)):
+                raise NotFound("no robot %s" % rb)
+            cur = self.store.one("SELECT g.name, g.kind FROM groups g JOIN group_members m ON m.grp=g.name WHERE m.robot=?", (rb,))
+            want = self.LADDER.index(g["kind"])
+            have = self.LADDER.index(cur["kind"]) if cur and cur["kind"] in self.LADDER else -1
+            if cur and cur["name"] == group:
+                raise Conflict("%s is already in %s" % (rb, group))
+            if have < 0 or want - have != 1:
+                raise Conflict("%s is in %s (%s): only the next step up needs a review (%s)" % (rb, cur["name"] if cur else "no group", cur["kind"] if cur else "-",
+                               "development -> testing, testing -> production"))
+            if self.store.one("SELECT 1 FROM reviews WHERE kind='robot_move' AND status='pending' AND (subject=? OR data LIKE ?)", (rb, '%"' + rb + '"%')):
+                raise Conflict("%s already has a move waiting for review" % rb)
+            froms[rb] = cur["name"]
+        rid = short_id("R")
+        title = "Move %s to %s (%s)" % (", ".join(robots), group, g["kind"])
+        self._emit(actor, "review.created", {"id": rid, "kind": "robot_move", "subject": ", ".join(robots), "title": title,
+                                             "description": description or "Requested on the Review page.",
+                                             "data": {"robots": robots, "robot": robots[0], "froms": froms, "from": froms[robots[0]], "from_kind": self.LADDER[want - 1], "to": group, "to_kind": g["kind"]}})
+        return rid
+
+    def complete_review(self, actor, rid, title, description, result, reason="", approved=False, review_date=None):
+        """The reviewer fills every field and ticks approved; otherwise the review stays pending and the error says what is missing."""
+        self._need(actor, "changes.view")
+        r = self.store.one("SELECT * FROM reviews WHERE id=?", (rid,))
+        if r is None:
+            raise NotFound("no review %s" % rid)
+        if r["status"] != "pending":
+            raise Conflict("review %s is already complete" % rid)
+        if r["requested_by"] == actor.username and actor.role != "admin":
+            raise Denied("a review is done by someone other than the person who requested it (an admin may, for testing)")
+        u = self.store.one("SELECT authority FROM users WHERE username=?", (actor.username,))
+        need = self._review_authority(r)
+        if actor.role == "admin":
+            need = 1                                                   # an admin reviews anything, including their own requests, so the application can be tested quickly
+        if (u["authority"] if u else 1) < need:
+            raise Denied("this review needs authority %d (%s); %s has %d" % (need, self.AUTHORITY[need], actor.username, u["authority"] if u else 1))
+        missing = []
+        if not (title or "").strip(): missing.append("title")
+        if not (description or "").strip(): missing.append("description")
+        if result not in ("PASS", "FAIL"): missing.append("result (PASS or FAIL)")
+        reason = (reason or "").strip()
+        if result == "PASS" and not reason:
+            reason = "review accepted"
+        if result == "FAIL" and not reason: missing.append("reason (required for FAIL)")
+        if not approved: missing.append("the approved check")
+        if missing:
+            raise FleetError("the review stays pending; still needed: " + ", ".join(missing))
+        if r["kind"] == "config_change" and result == "PASS":
+            c = self.store.one("SELECT * FROM changes WHERE id=?", (r["subject"],))
+            if c is None or self._version_row(c["version"])["state"] != "candidate":
+                raise Conflict("the version is no longer a candidate")
+        self._emit(actor, "review.completed", {"id": rid, "title": title.strip(), "description": description.strip(), "result": result, "reason": reason,
+                                               "review_date": review_date or time.strftime("%Y-%m-%d")})
+
+    def delete_review(self, actor, rid):
+        self._need(actor, "changes.review")
+        if not self.store.one("SELECT 1 FROM reviews WHERE id=?", (rid,)):
+            raise NotFound("no review %s" % rid)
+        self._emit(actor, "review.deleted", {"id": rid})
+
+    def review_counts(self):
+        out = {"PASS": 0, "FAIL": 0, "pending": 0}
+        for r in self.store.q("SELECT status, result, COUNT(*) AS n FROM reviews GROUP BY status, result"):
+            out["pending" if r["status"] == "pending" else r["result"]] = out.get("pending" if r["status"] == "pending" else r["result"], 0) + r["n"]
+        return out
+
+    def reviewers(self, actor):
+        self._need(actor, "changes.view")
+        return [dict(u, authority_label=self.AUTHORITY.get(u["authority"], "")) for u in self.store.q("SELECT username, role, authority, title, active FROM users ORDER BY authority DESC, username")]
+
+    def set_authority(self, actor, username, authority, title=None):
+        self._need(actor, "users.manage")
+        if int(authority) not in self.AUTHORITY:
+            raise FleetError("authority is 1 to 4")
+        if not self.store.one("SELECT 1 FROM users WHERE username=?", (username,)):
+            raise NotFound("no user %s" % username)
+        self._emit(actor, "user.authority_changed", {"username": username, "authority": int(authority), "title": title})
 
     def remove_member(self, actor, group, robot):
         self._need(actor, "groups.manage")
@@ -403,7 +573,7 @@ class Fleet:
                 raise Conflict("%s has open change requests: review them first" % label)
             if self.policy()["require_canary"] and not self._canary_ok(vid):
                 if not (override_reason and auth.can(actor.role, "admin.override") and len(override_reason.strip()) >= 10):
-                    raise Conflict("%s has not completed a canary deployment: deploy it to a canary group and wait for every robot to apply it (an admin may override with a reason)" % label)
+                    raise Conflict("%s has not completed a testing deployment: deploy it to a testing group and wait for every robot to apply it (an admin may override with a reason)" % label)
                 reason += " [override: %s]" % override_reason.strip()
             if actor.username == v["author"]:
                 if not (override_reason and auth.can(actor.role, "admin.override") and len(override_reason.strip()) >= 10):
@@ -450,7 +620,7 @@ class Fleet:
         else:
             raise FleetError("deploy to fleet, group or robot")
         if state in ("development", "candidate"):
-            allowed = ("lab",) if state == "development" else ("canary", "lab")
+            allowed = ("development",) if state == "development" else ("testing", "development")
             if target_kind == "fleet":
                 raise Conflict("a %s version is never deployed to the whole fleet" % state)
             if target_kind == "group" and not (kinds & set(allowed)):
@@ -493,7 +663,7 @@ class Fleet:
         self._last_scan = found
         return discovery.mark_known(self, found)
 
-    def import_found(self, actor, fleet_url, ids=None, group="lab"):
+    def import_found(self, actor, fleet_url, ids=None, group="development"):
         self._need(actor, "robots.manage")
         from . import discovery
         found = getattr(self, "_last_scan", None) or {}
@@ -572,12 +742,55 @@ class Fleet:
         with open(path, encoding="utf-8", errors="replace") as fh:
             return path, fh.read()
 
+    @staticmethod
+    def _uid(prefix, n):
+        """Short sequential ids: T-001 (test), L-001 (session log), A-001-ML_001 (a motor's analysis of test 1)."""
+        return "%s-%03d" % (prefix, int(n or 0))
+
+    def _session_n(self, session):
+        r = self.store.one("SELECT n FROM sessions WHERE session=?", (session,))
+        return r["n"] if r else 0
+
+    @staticmethod
+    def _ended(started, duration):
+        from datetime import datetime, timedelta
+        try:
+            return (datetime.strptime(started, "%Y-%m-%d %H:%M:%S") + timedelta(seconds=float(duration or 0))).strftime("%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError):
+            return ""
+
     def tests(self, actor, robot=None, limit=200):
         """Test results, newest first: the index of the fleet's test report repository."""
         self._need(actor, "deployments.view")
-        q = "SELECT id, robot, session, test_id, name, outcome, started, duration_s, dut, serial, report_file, ts FROM test_results"
-        rows = self.store.q(q + (" WHERE robot=?" if robot else "") + " ORDER BY ts DESC LIMIT ?", ((robot,) if robot else ()) + (int(limit),))
+        q = "SELECT id, robot, session, test_id, name, outcome, started, duration_s, dut, serial, report_file, ts, report, analysis, monitor, files, n FROM test_results"
+        rows = self.store.q(q + (" WHERE robot=?" if robot else "") + " ORDER BY n DESC LIMIT ?", ((robot,) if robot else ()) + (int(limit),))
+        for r in rows:
+            an = json.loads(r.pop("analysis") or "{}"); mon = json.loads(r.pop("monitor") or "{}"); fl = json.loads(r.pop("files") or "{}")
+            r["motors"] = sorted(set(an) | set(mon) | set(fl.get("monitor", {})))                    # the recordings (analysis) of this test
+            r["log_uid"] = self._uid("L", self._session_n(r["session"])) if r["session"] else ""
+            rep = json.loads(r.pop("report") or "{}")
+            r["uid"] = self._uid("T", r["n"]); r["ended"] = self._ended(r["started"], r["duration_s"])
+            r["version"] = str(rep.get("version") or "") or ("AxonDrive %s" % rep["axondrive"] if rep.get("axondrive") else "")
+            r["description"] = rep.get("description", ""); r["notes"] = rep.get("notes", "")
         return rows
+
+    def analyses(self, actor, robot=None, limit=300):
+        """One row per recorded motor of every test result, newest first: the index of the recordings and their analysis."""
+        self._need(actor, "deployments.view")
+        out = []
+        q = "SELECT id, robot, session, test_id, outcome, started, duration_s, ts, analysis, files, monitor, n FROM test_results"
+        for r in self.store.q(q + (" WHERE robot=?" if robot else "") + " ORDER BY n DESC LIMIT ?", ((robot,) if robot else ()) + (int(limit),)):
+            an = json.loads(r["analysis"] or "{}"); files = json.loads(r["files"] or "{}"); mon = json.loads(r["monitor"] or "{}")
+            motors = sorted(set(an) | set(mon) | set(files.get("monitor", {})))
+            tuid = self._uid("T", r["n"])
+            for m in motors:
+                a = an.get(m) or {}
+                out.append({"uid": "A-%s-%s" % (tuid[2:], m), "test": r["id"], "test_uid": tuid, "robot": r["robot"], "motor": m, "test_id": r["test_id"], "outcome": r["outcome"],
+                            "session": r["session"], "log_uid": self._uid("L", self._session_n(r["session"])) if r["session"] else "",
+                            "started": r["started"], "ended": self._ended(r["started"], a.get("duration_s") or r["duration_s"]), "samples": a.get("samples"), "rate_hz": a.get("rate_hz"),
+                            "duration_s": a.get("duration_s"), "file": (files.get("monitor") or {}).get(m, ""), "has_analysis": bool(a.get("signals")),
+                            "tracking": {k: {"max_abs": v["max_abs"], "rms": v["rms"], "unit": v["unit"], "label": v["label"]} for k, v in (a.get("tracking") or {}).items()}})
+        return out
 
     def test_result(self, actor, rid):
         self._need(actor, "deployments.view")
@@ -585,6 +798,7 @@ class Fleet:
         if r is None:
             raise NotFound("no test result %s" % rid)
         r["report"] = json.loads(r["report"]); mon = json.loads(r["monitor"] or "{}"); r["monitor"] = mon
+        r["uid"] = self._uid("T", r["n"]); r["log_uid"] = self._uid("L", self._session_n(r["session"])) if r["session"] else ""
         r["analysis"] = json.loads(r["analysis"] or "{}"); r["files"] = json.loads(r["files"] or "{}")
         import os
         root = r["files"].get("root") or ""
@@ -607,10 +821,47 @@ class Fleet:
         q += " ORDER BY n DESC LIMIT ?"; args.append(min(int(limit), 2000))
         return self.store.q(q, args)
 
+    def search_logs(self, actor, pattern, robot=None, max_lines=200000):
+        """Sessions whose Status Log matches a regular expression (case-insensitive), newest first, with the match count and the line
+        number of the first match in that session. A bad pattern raises FleetError with the regex error."""
+        self._need(actor, "audit.view")
+        import re
+        try:
+            rx = re.compile(pattern, re.IGNORECASE) if pattern else None
+        except re.error as e:
+            raise FleetError("bad regular expression: %s" % e)
+        q, args = "SELECT n, robot, session, ts, line FROM logs", []
+        if robot:
+            q += " WHERE robot=?"; args.append(robot)
+        q += " ORDER BY n DESC LIMIT ?"; args.append(int(max_lines))
+        per = {}
+        for r in self.store.q(q, args):
+            k = (r["robot"], r["session"])
+            s = per.setdefault(k, {"robot": r["robot"], "session": r["session"], "uid": self._uid("L", self._session_n(r["session"])), "first": r["ts"], "last": r["ts"], "lines": 0, "matches": 0, "first_match": None})
+            s["lines"] += 1; s["first"] = r["ts"]                             # rows come newest first: the last one seen is the earliest
+            if rx is not None and rx.search(r["line"] or ""):
+                s["matches"] += 1; s["first_match"] = s["lines"] - 1          # index from the end; fixed up below
+        out = []
+        for s in per.values():
+            if rx is None or s["matches"]:
+                if s["first_match"] is not None:
+                    s["first_match"] = s["lines"] - 1 - s["first_match"]   # index in chronological order
+                out.append(s)
+        out.sort(key=lambda s: s["last"], reverse=True)
+        return out
+
     def sessions(self, actor, robot=None):
         self._need(actor, "audit.view")
-        return self.store.q("SELECT robot, session, MIN(ts) AS first, MAX(ts) AS last, COUNT(*) AS lines FROM logs" + (" WHERE robot=?" if robot else "") +
+        rows = self.store.q("SELECT robot, session, MIN(ts) AS first, MAX(ts) AS last, COUNT(*) AS lines FROM logs" + (" WHERE robot=?" if robot else "") +
                             " GROUP BY robot, session ORDER BY last DESC LIMIT 200", (robot,) if robot else ())
+        tests_by = {}
+        for t in self.store.q("SELECT id, session, test_id, outcome, started, ts, analysis, monitor FROM test_results ORDER BY ts DESC"):
+            motors = sorted(set(json.loads(t["analysis"] or "{}")) | set(json.loads(t["monitor"] or "{}")))
+            tests_by.setdefault(t["session"], []).append({"id": t["id"], "test_id": t["test_id"], "outcome": t["outcome"], "motors": motors})
+        for r in rows:
+            r["uid"] = self._uid("L", self._session_n(r["session"]))
+            r["tests"] = tests_by.get(r["session"], [])
+        return rows
 
     def robot_report(self, robot_id, key, version, hash_, drift=(), status="ok", activity=None):
         """The robot says which version it runs, the hash of its configuration, the paths that differ locally from that version, and what it
@@ -690,13 +941,51 @@ class Fleet:
             sync[r["sync"]] = sync.get(r["sync"], 0) + 1
         states = {r["state"]: r["n"] for r in self.store.q("SELECT state, COUNT(*) AS n FROM versions GROUP BY state")}
         al = self.alerts(actor)
-        return {"node": self.node_id, "robots": len(robots), "sync": sync, "versions": states, "groups": len(self.store.q("SELECT 1 FROM groups")),
+        # one box per group: its robots, their types, and the configuration versions they run (with the version's state)
+        by_id = {r["id"]: r for r in robots}
+        fleets = []
+        order = {"development": 0, "testing": 1, "production": 2, "other": 3}
+        for g in sorted(self.store.q("SELECT * FROM groups"), key=lambda g: (order.get(g["kind"], 9), g["name"])):
+            members = [m["robot"] for m in self.store.q("SELECT robot FROM group_members WHERE grp=? ORDER BY robot", (g["name"],))]
+            rs = [by_id[m] for m in members if m in by_id]
+            by_type, running = {}, {}
+            for r in rs:
+                by_type[r["type"]] = by_type.get(r["type"], 0) + 1
+                a = r.get("assigned")
+                if a:
+                    key = a["label"] + "|" + a["state"]
+                    running[key] = running.get(key, 0) + 1
+            fleets.append({"name": g["name"], "kind": g["kind"], "description": g["description"], "total": len(rs), "by_type": by_type,
+                           "running": [{"label": k.split("|")[0], "state": k.split("|")[1], "robots": n} for k, n in sorted(running.items())],
+                           "unassigned": sum(1 for r in rs if not r.get("assigned"))})
+        loose = [r for r in robots if not r["groups"]]
+        if loose:
+            bt = {}
+            for r in loose:
+                bt[r["type"]] = bt.get(r["type"], 0) + 1
+            fleets.append({"name": "not in a group", "kind": "", "description": "robots imported but not yet placed in a group", "total": len(loose), "by_type": bt, "running": [], "unassigned": len(loose)})
+        return {"node": self.node_id, "fleets": fleets, "reviews": self.review_counts(), "robots": len(robots), "sync": sync, "versions": states, "groups": len(self.store.q("SELECT 1 FROM groups")),
                 "alerts": al, "alert_counts": {"alert": sum(1 for a in al if a["level"] == "alert" and not a["acked"]), "warning": sum(1 for a in al if a["level"] == "warning" and not a["acked"])},
                 "live": [{"id": r["id"], "sync": r["sync"], "age_s": r.get("age_s"), "activity": r.get("activity", {}), "assigned": (r["assigned"] or {}).get("label", "")} for r in robots],
                 "open_changes": self.store.one("SELECT COUNT(*) AS n FROM changes WHERE status='open'")["n"],
                 "active_deployments": self.store.one("SELECT COUNT(DISTINCT deployment) AS n FROM deployment_robots WHERE status='pending'")["n"],
                 "conflicts": self.store.one("SELECT COUNT(*) AS n FROM conflicts")["n"], "events": self.store.one("SELECT COUNT(*) AS n FROM events")["n"],
                 "policy": self.policy()}
+
+    # ------------------------------------------------------------------ per-user settings (how the pages look for this user)
+    PREFS = {"dashboard": ("summary", "detail")}
+
+    def prefs(self, actor):
+        out = {}
+        for k, choices in self.PREFS.items():
+            v = self.store.meta("pref:%s:%s" % (actor.username, k), choices[0])
+            out[k] = v if v in choices else choices[0]
+        return out
+
+    def set_pref(self, actor, key, value):
+        if key not in self.PREFS or value not in self.PREFS[key]:
+            raise FleetError("no such setting or value")
+        self.store.set_meta("pref:%s:%s" % (actor.username, key), value)
 
     def audit(self, actor, limit=200, who=None, kind=None, before=None):
         self._need(actor, "audit.view")
